@@ -25,7 +25,7 @@ import wbterm as W
 
 HOST, PORT, USER = W.HOST, W.PORT, W.USER
 PIN = "HOST_SHA256"
-DEFAULT_VPK = ROOT / "build/workbench_0221.vpk"
+DEFAULT_VPK = ROOT / "build/workbench_0222.vpk"
 ANSI_SGR = re.compile(r"\x1b\[[0-9;]*m")
 ANSI_SGR_B = re.compile(rb"\x1b\[[0-9;]*m")
 PROMPT_RE = re.compile(rb"(?:pi@vita:[^\r\n]*\$ |(?:ux0|ur0|uma0):[^\r\n]*> )$")
@@ -224,7 +224,7 @@ def cmd_update(args):
     vpk = Path(args.vpk).resolve() if args.vpk else DEFAULT_VPK
     need(vpk.is_file(), f"Missing VPK: {vpk}")
     sha = sha256_file(vpk)
-    build_tag = args.build_tag or "02.21-hyper-sftp"
+    build_tag = args.build_tag or "02.22-shell-polish"
     pkg = F.package(SimpleNamespace(vpk=vpk, sha256=sha, build=build_tag))
     target_ver = pkg["version"]
     leaf = f"workbench_{target_ver.replace('.', '')}-{sha[:12]}.vpk"
@@ -373,7 +373,7 @@ def main():
 
     p_up = sub.add_parser("update", help="Zero-button Workbench core update via Turbo SFTP + WBQ2 + INAP00019")
     p_up.add_argument("vpk", nargs="?", help="Path to workbench_XXXX.vpk")
-    p_up.add_argument("--build-tag", default="02.21-hyper-sftp")
+    p_up.add_argument("--build-tag", default="02.22-shell-polish")
     p_up.add_argument("--receipt", help="Optional JSON receipt output path")
 
     p_pu = sub.add_parser("push", help="Upload file to /inbox via Turbo SFTP + verify SHA-256")

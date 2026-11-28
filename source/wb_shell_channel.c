@@ -240,6 +240,25 @@ static int flush_queue(wb_shell_channel *s,void *io,
     }
     return 0;
 }
+#ifdef WB_SHELL2
+static int move_word_left(wb_shell_channel *s) {
+    size_t pos = s->cursor;
+    while (pos > 0 && s->line[pos - 1] == ' ') pos--;
+    while (pos > 0 && s->line[pos - 1] != ' ') pos--;
+    while (s->cursor > pos) { s->cursor--; if (s->echo && append(s, "\b", 1)) return -1; }
+    return 0;
+}
+static int move_word_right(wb_shell_channel *s) {
+    size_t pos = s->cursor;
+    while (pos < s->used && s->line[pos] == ' ') pos++;
+    while (pos < s->used && s->line[pos] != ' ') pos++;
+    if (pos > s->cursor) {
+        if (s->echo && append(s, s->line + s->cursor, pos - s->cursor)) return -1;
+        s->cursor = pos;
+    }
+    return 0;
+}
+#endif
 static int handle_csi(wb_shell_channel *s, unsigned final) {
     if (s->bad_line) return 0;
     if (final == 'A' && s->esc_len == 0) return hist_apply(s, -1); /* Up */
@@ -255,6 +274,10 @@ static int handle_csi(wb_shell_channel *s, unsigned final) {
         }
         return 0;
     }
+#ifdef WB_SHELL2
+    if (final == 'D' && s->esc_len == 3 && !memcmp(s->esc_buf, "1;5", 3)) return move_word_left(s);
+    if (final == 'C' && s->esc_len == 3 && !memcmp(s->esc_buf, "1;5", 3)) return move_word_right(s);
+#endif
     if (final == 'H' || (final == '~' && s->esc_len == 1 && (s->esc_buf[0] == '1' || s->esc_buf[0] == '7'))) {
         while (s->cursor > 0) { s->cursor--; if (s->echo && append(s, "\b", 1)) return -1; }
         return 0;
@@ -360,6 +383,10 @@ static int pump(wb_shell_channel *s,void *io,
         if(c==27) {s->escape=1;s->esc_len=0;continue;}
         if(s->escape) {
             if(s->escape==1 && (c=='['||c=='O')){s->escape=2;s->esc_len=0;continue;}
+#ifdef WB_SHELL2
+            if(s->escape==1 && (c=='b'||c=='B')){s->escape=0;if(!s->bad_line&&move_word_left(s)<0)return -1;continue;}
+            if(s->escape==1 && (c=='f'||c=='F')){s->escape=0;if(!s->bad_line&&move_word_right(s)<0)return -1;continue;}
+#endif
             if(s->escape==2 && c>=0x20 && c<=0x3f){
                 if(s->esc_len<sizeof s->esc_buf)s->esc_buf[s->esc_len++]=(char)c;
                 continue;
@@ -372,6 +399,17 @@ static int pump(wb_shell_channel *s,void *io,
             s->bad_line=true;s->escape=0;s->esc_len=0;continue;
         }
         if(c==4 && !s->used && !s->bad_line) {s->closing=true;return 1;}
+#ifdef WB_SHELL2
+        if(c==4 && !s->bad_line) { /* Ctrl-D mid-line deletes char under cursor */
+            if(s->cursor<s->used){
+                const size_t old_used=s->used,old_cursor=s->cursor;
+                memmove(s->line+s->cursor,s->line+s->cursor+1,s->used-s->cursor-1);
+                s->used--;
+                if(redraw_line(s,old_used,old_cursor)<0)return -1;
+            }
+            continue;
+        }
+#endif
         if(c==8 || c==127) {
             if(s->cursor && !s->bad_line){
                 if(s->cursor==s->used){ /* classic erase at end of line */

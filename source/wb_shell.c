@@ -87,6 +87,16 @@ static bool has_operator(const char *line){
     }
     return false;
 }
+static bool parse_ls_flags(int n,char **v,int *idx,bool *lng,bool *human){
+    while(*idx<n && v[*idx][0]=='-' && v[*idx][1] && !eq(v[*idx],"--")){
+        const char *fl=v[*idx]+1;
+        if(strspn(fl,"lah1")!=strlen(fl))return false;
+        if(strchr(fl,'l'))*lng=true;
+        if(strchr(fl,'h'))*human=true;
+        (*idx)++;
+    }
+    return true;
+}
 #endif
 bool wb_shell_streamed_app(const char *line){
     if(!line)return false;
@@ -95,6 +105,12 @@ bool wb_shell_streamed_app(const char *line){
 #endif
     char buf[WB_SH_LINE+1],*v[NWORDS];const int n=split(line,buf,v);
     if(n<1)return false;
+#ifdef WB_SHELL2
+    if(eq(v[0],"ls")){
+        int idx=1;bool lng=false,human=false;
+        if(parse_ls_flags(n,v,&idx,&lng,&human) && lng && human)return true;
+    }
+#endif
     return (n==2 && eq(v[0],"app-install")) ||
            (n==3 && eq(v[0],"app") && eq(v[1],"install")) ||
            ((n==3 || n==4) && eq(v[0],"app") && eq(v[1],"plan")) ||
@@ -108,14 +124,15 @@ bool wb_shell_streamed_app(const char *line){
 }
 
 #ifdef WB_SHELL2
-/* Workbench 2.0 mounts: ur0:/ uma0:/ and Linux-style /ux0 /ur0 /uma0 aliases. */
+/* Workbench 2.0 mounts: ux0:/ ur0:/ uma0:/ (with or without slash after ':') and Linux-style /ux0 /ur0 /uma0 aliases. */
 static int mount_alias(const char **pp,char out[WB_SH_PATH],size_t *mount){
-    static const char *const in[]={"ur0:/","uma0:/","/ux0","/ur0","/uma0"};
-    static const char *const nat[]={"ur0:/","uma0:/","ux0:/","ur0:/","uma0:/"};
+    static const char *const in[]={"ux0:/","ur0:/","uma0:/","ux0:","ur0:","uma0:","/ux0","/ur0","/uma0"};
+    static const char *const nat[]={"ux0:/","ur0:/","uma0:/","ux0:/","ur0:/","uma0:/","ux0:/","ur0:/","uma0:/"};
     for(size_t i=0;i<sizeof in/sizeof *in;i++){
         const size_t k=strlen(in[i]);
         if(strncmp(*pp,in[i],k))continue;
-        if(in[i][k-1]!='/' && (*pp)[k] && (*pp)[k]!='/')continue;
+        const char last=in[i][k-1];
+        if(last!='/' && last!=':' && (*pp)[k] && (*pp)[k]!='/')continue;
         *pp+=k;if(**pp=='/')++*pp;
         memcpy(out,nat[i],strlen(nat[i])+1);*mount=strlen(nat[i]);
         return 1;
@@ -223,10 +240,10 @@ static int match_rows(void *ctx,const char *p,size_t n){
 static int discard_row(void *ctx,const char *p,size_t n){(void)ctx;(void)p;(void)n;return 0;}
 bool wb_shell_complete(const wb_shell_engine *s,const char *line,const wb_shell_ops *ops,char out[WB_SH_LINE]){
     static const char *const commands[]={
-        "app","app-approve","app-install","apply-core","apply-return","bye","cat","cd","clear","close","cp","deploy","df","diag","doctor","du","echo","exit","ext",
-        "find","font","free","get","grep","hash-selftest","head","help","hexdump","history","hostname","inspect","install","launch","ll","ls","mkdir","mv","pending","photo-export",
+        "app","app-approve","app-install","apply-core","apply-return","bye","cat","cd","clear","close","cp","date","deploy","df","diag","doctor","du","echo","exit","ext",
+        "false","find","font","free","get","grep","hash-selftest","head","help","hexdump","history","hostname","id","inspect","install","launch","ll","ls","mkdir","mv","pending","photo-export",
         "plan","promote","ps","put","pwd","quit","r1-auto-status","r1-notice","r1-review","r1-signed","r1-status","reload","rm","rollback","s1-check","send",
-        "settings","sha256sum","shot","stat","status","tail","test","timeline","touch","uname","update","updater","uptime","ver","wake","wb","wb-status","whoami","xxd",
+        "settings","sha256sum","shot","stat","status","tail","test","timeline","touch","true","uname","update","updater","uptime","ver","wake","wb","wb-status","whoami","xxd",
 #ifdef WB_GAME_FEATURE
         "python3",
 #endif
@@ -264,7 +281,14 @@ bool wb_shell_complete(const wb_shell_engine *s,const char *line,const wb_shell_
         if(game)return false;
 #endif
         int operand=1;
+#ifdef WB_SHELL2
+        if(eq(cmd,"ls")){
+            bool dl=false,dh=false;
+            (void)parse_ls_flags(argc-1,words,&operand,&dl,&dh);
+        }
+#else
         if(eq(cmd,"ls")&&argc>2&&(eq(words[1],"-l")||eq(words[1],"-lh")))++operand;
+#endif
         if(eq(cmd,"du")&&argc>2&&eq(words[1],"-h"))++operand;
         if((eq(cmd,"head")||eq(cmd,"tail"))&&argc>3&&eq(words[1],"-n"))operand+=2;
         if(operand<argc-1 && eq(words[operand],"--") && (eq(cmd,"cd")||eq(cmd,"ls")||eq(cmd,"cat")))++operand;
@@ -280,9 +304,17 @@ bool wb_shell_complete(const wb_shell_engine *s,const char *line,const wb_shell_
         if(!resolve(s->cwd,dir,canonical))return false;
         wb_out quiet={NULL,discard_row},sink={&m,match_rows};
         m.leaf=token+dirlen;m.dirs=eq(cmd,"cd");m.game=game;
-        if(ops->isdir(ops->ctx,canonical,&quiet)!=0 || ops->list(ops->ctx,canonical,false,&sink)!=0 || m.used)return false;
-        if(dirlen==1 && token[0]=='/' && !strncmp("inbox/",m.leaf,strlen(m.leaf)) &&
-           ops->isdir(ops->ctx,INBOX_DIR,&quiet)==0)candidate(&m,"inbox/");
+#ifdef WB_SHELL2
+        if(eq(canonical,"/")){
+            static const char *const vmounts[]={"ux0/","ur0/","uma0/","inbox/"};
+            for(size_t vi=0;vi<4;vi++)candidate(&m,vmounts[vi]);
+        }else
+#endif
+        {
+            if(ops->isdir(ops->ctx,canonical,&quiet)!=0 || ops->list(ops->ctx,canonical,false,&sink)!=0 || m.used)return false;
+            if(dirlen==1 && token[0]=='/' && !strncmp("inbox/",m.leaf,strlen(m.leaf)) &&
+               ops->isdir(ops->ctx,INBOX_DIR,&quiet)==0)candidate(&m,"inbox/");
+        }
     }
     if(!m.hits||!m.common[0])return false;
     /* Preserve the already typed path prefix. Quote a single token containing
@@ -322,11 +354,11 @@ static int list_rows(void *ctx,const char *p,size_t n){
 }
 bool wb_shell_list_matches(const wb_shell_engine *s,const char *line,const wb_shell_ops *ops,wb_out *out){
     static const char *const commands[]={
-        "app","bye","cat","cd","clear","cp","df","diag","doctor","du","echo","exit","ext",
-        "find","font","free","get","grep","head","help","hexdump","history","hostname","inspect",
+        "app","bye","cat","cd","clear","cp","date","df","diag","doctor","du","echo","exit","ext",
+        "false","find","font","free","get","grep","head","help","hexdump","history","hostname","id","inspect",
         "install","launch","ll","ls","mkdir","mv","pending","plan","ps","put","pwd","quit",
         "reload","rm","rollback","settings","sha256sum","shot","stat","status","tail","test",
-        "timeline","touch","uname","update","updater","uptime","ver","wb","whoami","xxd"
+        "timeline","touch","true","uname","update","updater","uptime","ver","wb","whoami","xxd"
     };
     if(!s||!line||!ops||!out)return false;
     size_t size=strlen(line),beg=0;
@@ -355,7 +387,21 @@ bool wb_shell_list_matches(const wb_shell_engine *s,const char *line,const wb_sh
         char dir[WB_SH_PATH],canonical[WB_SH_PATH];
         if(dirlen>=sizeof dir)return false;
         if(dirlen){memcpy(dir,token,dirlen);dir[dirlen]=0;}else strcpy(dir,".");
-        if(!resolve(s->cwd,dir,canonical) || eq(canonical,"/"))return false;
+        if(!resolve(s->cwd,dir,canonical))return false;
+        if(eq(canonical,"/")){
+            static const char *const vmounts[]={"ux0/","ur0/","uma0/","inbox/"};
+            const char *leaf=token+dirlen;
+            unsigned shown=0;
+            for(size_t vi=0;vi<4;vi++){
+                if(!strncmp(vmounts[vi],leaf,strlen(leaf))){
+                    if(shown)(void)wb_out_puts(out,"  ");
+                    (void)wb_out_puts(out,vmounts[vi]);
+                    shown++;
+                }
+            }
+            if(shown>1){(void)wb_out_puts(out,"\n");return true;}
+            return false;
+        }
         wb_out quiet={NULL,discard_row};
         list_ctx lc={token+dirlen,eq(words[0],"cd"),0,out,0,{0}};
         wb_out sink={&lc,list_rows};
@@ -547,12 +593,33 @@ static int wb_shell_run_one(wb_shell_engine *s,const char *line,wb_out *out,cons
     }
 #endif
     if(eq(verb,"echo")){
-        for(int i=1;i<n;i++){
-            if(i>1 && say(out," "))return -1;
+        int start=1;bool nl=true;
+#ifdef WB_SHELL2
+        if(n>=2 && eq(v[1],"-n")){nl=false;start=2;}
+#endif
+        for(int i=start;i<n;i++){
+            if(i>start && say(out," "))return -1;
             if(say(out,v[i]))return -1;
         }
-        return say(out,"\n");
+        return nl?say(out,"\n"):0;
     }
+#ifdef WB_SHELL2
+    if(eq(verb,"true"))return 0;
+    if(eq(verb,"false"))return 2;
+    if(eq(verb,"id"))return n==1?say(out,"uid=1000(pi) gid=1000(vita) groups=1000(vita)\n"):say(out,"ERR usage: id\n");
+    if(eq(verb,"date")){
+        if(n!=1)return say(out,"ERR usage: date\n");
+        wb_cmd lc={0};lc.kind=WB_CMD_TERM_LINUX;strcpy(lc.name,"date");
+        return done(core_raw(ops,&lc,out));
+    }
+    if(eq(verb,"stat")){
+        if(n!=2 || v[1][0]=='-')return say(out,"ERR usage: stat PATH\n");
+        wb_cmd lc={0};lc.kind=WB_CMD_TERM_LINUX;strcpy(lc.name,"stat");lc.argc=1;
+        if(!resolve(s->cwd,v[1],lc.argv[0]))return say(out,"ERR invalid ux0 path\n");
+        if(eq(lc.argv[0],"/"))return say(out,"type=dir size=0 mode=drwxr-xr-x mount=virtual path=/\n");
+        return done(core_raw(ops,&lc,out));
+    }
+#endif
     if(eq(verb,"grep")){
         /* grep [-ivnc] PATTERN FILE... (pipeline filter form is handled before this) */
         int i=1;wb_cmd lc={0};lc.kind=WB_CMD_TERM_LINUX;strcpy(lc.name,"grep");
@@ -620,14 +687,23 @@ static int wb_shell_run_one(wb_shell_engine *s,const char *line,wb_out *out,cons
     if(eq(verb,"head")||eq(verb,"tail")){
         int i=1;const char *lines="20";
         if(i<n && eq(v[i],"-n")){
-            if(i+2>=n)return say(out,"ERR usage: head|tail [-n N] FILE (N=1..200)\n");
+            if(i+2>=n)return say(out,"ERR usage: head|tail [-n N|-N] FILE (N=1..200)\n");
             lines=v[i+1];size_t lz=strlen(lines);
             if(!lz||lz>3||strspn(lines,"0123456789")!=lz)return say(out,"ERR line count must be 1..200\n");
             unsigned lv=0;for(size_t k=0;k<lz;k++)lv=lv*10u+(unsigned)(lines[k]-'0');
             if(lv<1||lv>200)return say(out,"ERR line count must be 1..200\n");
             i+=2;
         }
-        if(n-i!=1 || v[i][0]=='-')return say(out,"ERR usage: head|tail [-n N] FILE (N=1..200)\n");
+#ifdef WB_SHELL2
+        else if(i<n && v[i][0]=='-' && v[i][1]>='0' && v[i][1]<='9'){
+            lines=v[i]+1;size_t lz=strlen(lines);
+            if(!lz||lz>3||strspn(lines,"0123456789")!=lz)return say(out,"ERR line count must be 1..200\n");
+            unsigned lv=0;for(size_t k=0;k<lz;k++)lv=lv*10u+(unsigned)(lines[k]-'0');
+            if(lv<1||lv>200)return say(out,"ERR line count must be 1..200\n");
+            i++;
+        }
+#endif
+        if(n-i!=1 || v[i][0]=='-')return say(out,"ERR usage: head|tail [-n N|-N] FILE (N=1..200)\n");
         wb_cmd lc={0};lc.kind=WB_CMD_TERM_LINUX;strcpy(lc.name,verb);lc.argc=2;
         if(!resolve(s->cwd,v[i],lc.argv[0]))return say(out,"ERR invalid ux0 path\n");
         strcpy(lc.argv[1],lines);
@@ -674,6 +750,7 @@ static int wb_shell_run_one(wb_shell_engine *s,const char *line,wb_out *out,cons
     if(eq(verb,"ls")||eq(verb,"cd")||eq(verb,"cat")){
         char p[WB_SH_PATH];int i=1;bool ls=eq(verb,"ls"),cd=eq(verb,"cd"),lng=false;
 #ifdef WB_SHELL2
+        bool human=false;
         if(cd && n==2 && eq(v[1],"-")){
             char prev[WB_SH_PATH];
             memcpy(prev,s->oldcwd,sizeof prev);
@@ -681,13 +758,27 @@ static int wb_shell_run_one(wb_shell_engine *s,const char *line,wb_out *out,cons
             memcpy(s->cwd,prev,sizeof s->cwd);
             return done(wb_out_printf(out,"%s\n",s->cwd));
         }
-#endif
+        if(ls && !parse_ls_flags(n,v,&i,&lng,&human))
+            return say(out,"ERR unsupported option; use -- before a dash-prefixed name\n");
+#else
         if(ls && i<n && eq(v[i],"-l")){lng=true;i++;}
+#endif
         if(i<n && eq(v[i],"--"))++i;
         else if(i<n && v[i][0]=='-')return say(out,"ERR unsupported option; use -- before a dash-prefixed name\n");
-        if(n-i>1 || (!cd&&!ls&&n-i!=1))return say(out,"ERR usage: ls [-l] [PATH] | cd [DIR] | cat FILE\n");
+        if(n-i>1 || (!cd&&!ls&&n-i!=1))return say(out,"ERR usage: ls [-l|-la|-lh|-lah] [PATH] | cd [DIR] | cat FILE\n");
         if(!resolve(s->cwd,i<n?v[i]:cd?ROOT:".",p))return say(out,"ERR invalid ux0 path\n");
 #ifdef WB_SHELL2
+        if(ls && lng && human){
+            if(eq(p,"/"))return say(out,
+                "drwxr-xr-x        - virtual          ux0/\n"
+                "dr-xr-xr-x        - virtual          ur0/\n"
+                "dr-xr-xr-x        - virtual          uma0/\n"
+                "drwxr-xr-x        - alias->ux0:/VITA-POC inbox/\n"
+                "total 0 files, 4 dirs, 0B (0 B)\n");
+            wb_cmd lc={0};lc.kind=WB_CMD_TERM_LINUX;strcpy(lc.name,"ll");lc.argc=1;
+            strcpy(lc.argv[0],p);
+            return done(core_raw(ops,&lc,out));
+        }
         if(eq(p,"/")){
             if(cd){memcpy(s->oldcwd,s->cwd,sizeof s->oldcwd);strcpy(s->cwd,"/");return 0;}
             if(ls)return say(out,lng?

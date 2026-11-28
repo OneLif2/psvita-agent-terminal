@@ -258,6 +258,27 @@ int main(void) {
     run("app remove rjgm52237"); assert(HAS("ERR usage: app launch|remove"));
     run("help linux"); assert(HAS("/ur0") && HAS("grep") && HAS("Up/Down history"));
     run("help app"); assert(HAS("app patch-eboot"));
+    /* 02.22 shell polish checks: ls -la/-lah, colon paths, stat, head -N, pipe grep -n, echo -n, id/date/true/false, / tab */
+    run("ls -la /ur0/tai"); assert(!strcmp(outbuf, "LS ur0:/tai\n"));
+    run("ls -lah /ur0/tai"); assert(HAS("config.txt") && HAS("total 1 files"));
+    run("ls -a /ur0/tai"); assert(!strcmp(outbuf, "LS ur0:/tai\n"));
+    run("ls -R /ur0/tai"); assert(HAS("ERR unsupported option"));
+    run("head -2 ur0:tai/config.txt"); assert(!strcmp(outbuf, "# tai config\n*KERNEL\n"));
+    run("tail -1 ur0:tai/config.txt"); assert(!strcmp(outbuf, "ur0:tai/henkaku.skprx\n"));
+    run("head -n 5 /inbox/notes.txt | grep -in LINE3"); assert(!strcmp(outbuf, "3:line3\n"));
+    run("head -n 5 /inbox/notes.txt | tail -2"); assert(!strcmp(outbuf, "line4\nline5\n"));
+    run("stat /ur0/tai/config.txt"); assert(HAS("type=file") && HAS("path=ur0:/tai/config.txt"));
+    run("stat ux0:/data/INAP00018/host.private"); assert(HAS("ERR access denied"));
+    run("stat /"); assert(HAS("type=dir") && HAS("mount=virtual"));
+    run("echo -n exact"); assert(!strcmp(outbuf, "exact"));
+    run("id"); assert(HAS("uid=1000(pi)"));
+    run("date"); assert(HAS("2026-11-28"));
+    run("true && echo OK_T"); assert(!strcmp(outbuf, "OK_T\n"));
+    run("false && echo NO_F"); assert(!strcmp(outbuf, ""));
+    run("false ; echo AFTER_F"); assert(!strcmp(outbuf, "AFTER_F\n"));
+    char comp[WB_SH_LINE];
+    assert(wb_shell_complete(&sh, "cd /ur", &ops, comp) && !strcmp(comp, "cd /ur0/"));
+    outbuf[0] = 0; assert(wb_shell_list_matches(&sh, "cd /u", &ops, &out) && HAS("ux0/") && HAS("ur0/") && HAS("uma0/"));
     for (int i = 0; i < 16; i++) assert(!fds[i].used);
     puts("PASS linux_shell2: mounts, private denials, grep/find/hexdump, echo, ; && | filters, agent app parsing");
     return 0;

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds Workbench v2.21 (SFO 02.21): the eboot core, the live-swappable payload and the
+# Builds Workbench v2.22 (SFO 02.22): the eboot core, the live-swappable payload and the
 # update VPK. Requires a VitaSDK with the libssh/mbedtls inputs 01.09 used.
 #
 #   VITASDK=/path/to/vitasdk \
@@ -111,10 +111,10 @@ b=pathlib.Path(sys.argv[1]).read_bytes()
 if hashlib.sha256(b).hexdigest()!="0e3a633929b7069a5a194c86bd92eb770515d1766101f597139af61b0a45a66b": raise SystemExit("unapproved payload image")
 PY
 echo "== package"
-vita-mksfoex -s TITLE_ID=INAP00018 -s APP_VER=02.21 'Vita Agent Workbench' "$b/param.sfo"
+vita-mksfoex -s TITLE_ID=INAP00018 -s APP_VER=02.22 'Vita Agent Workbench' "$b/param.sfo"
 vita-pack-vpk -s "$b/param.sfo" -b "$b/eboot.bin" \
   -a "$approved=workbench_payload.suprx" \
-  "$b/workbench_0221.vpk"
+  "$b/workbench_0222.vpk"
 
-ls -l "$b/eboot.bin" "$b/workbench_payload.suprx" "$b/workbench_0221.vpk"
-echo "== done: $b/workbench_0221.vpk"
+ls -l "$b/eboot.bin" "$b/workbench_payload.suprx" "$b/workbench_0222.vpk"
+echo "== done: $b/workbench_0222.vpk"

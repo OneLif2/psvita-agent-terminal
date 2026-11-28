@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from self_segments import parse_self
 
 TITLE_ID = "INAP00018"
-APP_VER = "02.21"
+APP_VER = "02.22"
 VPK_NAME = "workbench_" + APP_VER.replace(".", "") + ".vpk"
 PAYLOAD_VERSION = b"01.22-p2.1"
 FULL_PERMISSION_AUTHID = 0x2F00000000000001
@@ -72,7 +72,7 @@ def main() -> int:
     # Positive feature checks only use verified, decompressed loadable bytes;
     # unauthenticated header/trailer text cannot satisfy these requirements.
     eboot = core.logical_bytes
-    assert b"02.21-hyper-sftp\0" in eboot, "exact core build tag mismatch"
+    assert b"02.22-shell-polish\0" in eboot, "exact core build tag mismatch"
     assert b"Filesystem       Size        Used       Avail   Use%%  Mounted on" in eboot, "missing read-only human df"
     assert b"TTY1 READY BATCH " in eboot and b"put-batch" in eboot, "missing 02.14 batched terminal protocol"
     for needle in (b"sha256sum", b"SFTP PUT", b"SFTP GET", b"%.10s %3u%%  %.14s/%.14s  %.14s  ETA %.10s", b"Vita Linux Terminal ", b"pi@vita", b"OK app-prune scope=", b"APP COPY", b"VALIDATE", b"EXTRACT", b"APPROVE", b"VERIFY", b"VitaAgentWorkbench", b"OK touch ", b"OK cp bytes=", b"OK app-patch-eboot title=", b"OK app-list-installed count=", b"OK app-install-vpk title=", b"AGENT MODE READY", b"ERR r1-removed", b"r1 state=removed mode=agent-ops", b"Binary file %s matches", b"find: %u match%s", b"ERR pipe: only grep head tail wc sort uniq may follow |", b"uma0:/"):
@@ -152,7 +152,7 @@ def main() -> int:
         assert marker in eboot, "missing 02.10 terminal transfer marker: " + repr(marker)
     assert b"payload-not-approved" in eboot and hashlib.sha256(payload).hexdigest().encode() in eboot, "terminal deploy approval differs from packaged payload"
     assert b"WB>\x00" not in eboot, "obsolete terminal panel prompt present"
-    assert (APP_VER + "-hyper-sftp").encode() in eboot, "wrong build tag (WB_BUILD_TAG must derive from WB_VERSION)"
+    assert (APP_VER + "-shell-polish").encode() in eboot, "wrong build tag (WB_BUILD_TAG must derive from WB_VERSION)"
     # 02.14 positive features: optional app-progress total=, on-screen transfer
     # bar, and the second read-only title Logs root beside RJGM52237.
     for needle in (b"app-progress phase=%s bytes=%llu total=%llu\n", b"app-progress phase=%s bytes=%llu\n",
@@ -162,7 +162,7 @@ def main() -> int:
     assert b"ux0:/data/RJGP52237/Saves" not in eboot, "02.14 must not name PerfLab saves"
     assert b"LOW BATTERY - CHARGE THEN REOPEN APP" in eboot and b"POWER EVENT - REOPEN APP" in eboot, "missing 02.10 startup stop messages"
     assert b"/inbox" in eboot, "missing interactive inbox alias"
-    for m in (b"Vita Linux Terminal 02.21", b"Zero-Button WBQ2"):
+    for m in (b"Vita Linux Terminal 02.22", b"Zero-Button WBQ2"):
         assert m in eboot, "missing 02.20 linux terminal OLED panel"
     for m in (b"SSH HOST KEY SHA256 HEX", b"CHECK MAC PUBLIC PIN"):
         assert m not in eboot, "02.18 must not show key fingerprints on the Vita"
@@ -193,7 +193,7 @@ def main() -> int:
                    b"bounded-two-sample-not-atomic; not-all-kernel-processes; no-foreground-claim"):
         assert needle in eboot, "missing exact v1.89 bounded running-app feature " + repr(needle)
     assert b"R1 STANDING BOOTSTRAP VERIFIED" not in eboot and b"R1 STANDING BOOTSTRAP SAVE FAILED" not in eboot, "v1.89 may not enroll standing permission"
-    for needle in (b"OK wb-status version=02.21 ", b"END wb-status", b"ERR wb-status no-pty",
+    for needle in (b"OK wb-status version=02.22 ", b"END wb-status", b"ERR wb-status no-pty",
                    b"state wb=running lock=unknown overlay=%s foreground=%s focus_reason=%s"):
         assert needle in eboot, f"missing exact v1.89 device status feature {needle!r}"
     # Exactly one owner-approved game artifact, install-only, by title+version+digest.

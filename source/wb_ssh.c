@@ -427,6 +427,10 @@ static int sftp_rd(void *p,uint8_t *buf,size_t cap) {
 static int sftp_wr(void *p,const uint8_t *buf,size_t n) {
     wb_ssh *s=p;
     int k=ssh_channel_write(s->channel,buf,(uint32_t)n);
+    if(k==SSH_AGAIN || k==0){
+        (void)ssh_channel_poll_timeout(s->channel,0,0);
+        k=ssh_channel_write(s->channel,buf,(uint32_t)n);
+    }
     if(k>0)refresh_idle(s);
     return k==SSH_AGAIN?0:k;
 }

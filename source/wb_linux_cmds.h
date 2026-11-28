@@ -805,8 +805,68 @@ static int wb_lx_hexdump(const char *canon, const char *count, wb_out *out, int 
     return wb_out_printf(out, "%08x\n", (unsigned)got);
 }
 
+static int wb_lx_stat(const char *canon, wb_out *out, int *status) {
+    const enum wb_lx_area area = wb_lx_area(canon);
+    if (area == WB_LX_BLOCKED) {
+        *status = 1;
+        return wb_out_puts(out, "ERR access denied\n");
+    }
+    if (area == WB_LX_ROOT)
+        return wb_out_printf(out, "type=dir size=0 mode=drwxr-xr-x path=%s\n", canon);
+    char nat[WB_LX_PATH_CAP];
+    wb_lx_native(canon, nat);
+    SceIoStat st;
+    memset(&st, 0, sizeof st);
+    if (sceIoGetstat(nat, &st) < 0) {
+        *status = 1;
+        return wb_out_puts(out, "ERR not found\n");
+    }
+    const bool dir = SCE_S_ISDIR(st.st_mode) != 0;
+    const bool reg = SCE_S_ISREG(st.st_mode) && st.st_size >= 0;
+    if (!dir && !reg) {
+        *status = 1;
+        return wb_out_puts(out, "ERR access denied\n");
+    }
+    char mode[] = "----------";
+    mode[0] = dir ? 'd' : '-';
+    for (unsigned i = 0; i < 9; i++) {
+        if (st.st_mode & (1u << (8u - i))) mode[i + 1] = "rwx"[i % 3];
+    }
+    char date[32] = "?";
+    const unsigned y = st.st_mtime.year, m = st.st_mtime.month, d = st.st_mtime.day;
+    const unsigned h = st.st_mtime.hour, mi = st.st_mtime.minute;
+    if (y >= 1980 && y <= 9999 && m >= 1 && m <= 12 && d >= 1 && d <= 31 && h <= 23 && mi <= 59)
+        snprintf(date, sizeof date, "%04u-%02u-%02u %02u:%02u", y, m, d, h, mi);
+    char hsz[24] = "0B";
+    const uint64_t sz = dir ? 0u : (uint64_t)st.st_size;
+    wb_lx_hsize(sz, hsz);
+    return wb_out_printf(out, "type=%s size=%" PRIu64 " (%s) mode=%s mtime=%s path=%s\n",
+                         dir ? "dir" : "file", sz, hsz, mode, date, canon);
+}
+
+static int wb_lx_date(wb_out *out, int *status) {
+#ifdef __vita__
+    SceDateTime dt;
+    memset(&dt, 0, sizeof dt);
+    if (sceRtcGetCurrentClockLocalTime(&dt) < 0) {
+        *status = 1;
+        return wb_out_puts(out, "ERR rtc unavailable\n");
+    }
+    return wb_out_printf(out, "%04u-%02u-%02u %02u:%02u:%02u\n",
+                         (unsigned)dt.year, (unsigned)dt.month, (unsigned)dt.day,
+                         (unsigned)dt.hour, (unsigned)dt.minute, (unsigned)dt.second);
+#else
+    (void)status;
+    return wb_out_puts(out, "2026-11-28 00:00:00\n");
+#endif
+}
+
 static int wb_linux_command(const wb_cmd *cmd, const char *ip, wb_out *out, int *status) {
     if (!cmd || !out) { *status = 1; return WB_E_ARG; }
+    if (!strcmp(cmd->name, "stat") && cmd->argc == 1)
+        return wb_lx_stat(cmd->argv[0], out, status);
+    if (!strcmp(cmd->name, "date"))
+        return wb_lx_date(out, status);
     if (!strcmp(cmd->name, "grep") && cmd->argc >= 3)
         return wb_lx_grep(cmd, out, status);
     if (!strcmp(cmd->name, "find") && cmd->argc == 3)

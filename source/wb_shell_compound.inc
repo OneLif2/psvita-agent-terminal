@@ -55,20 +55,23 @@ static int run_filter(char **v,int n,const capbuf *in,capbuf *dst){
     const size_t cnt=lines_of(in,L,MAX_LINES);
     const char *f=v[0];
     if(eq(f,"grep")){
-        bool icase=false,inv=false,count=false;int i=1;
+        bool icase=false,inv=false,count=false,num=false;int i=1;
         while(i<n && v[i][0]=='-' && v[i][1]){
             for(const char *q=v[i]+1;*q;q++){
-                if(*q=='i')icase=true;else if(*q=='v')inv=true;else if(*q=='c')count=true;
-                else{cap_put(dst,"ERR pipe grep: flags -i -v -c\n");return 1;}
+                if(*q=='i')icase=true;else if(*q=='v')inv=true;else if(*q=='c')count=true;else if(*q=='n')num=true;
+                else{cap_put(dst,"ERR pipe grep: flags -i -v -n -c\n");return 1;}
             }
             i++;
         }
-        if(n-i!=1){cap_put(dst,"ERR pipe usage: grep [-ivc] PATTERN\n");return 1;}
+        if(n-i!=1){cap_put(dst,"ERR pipe usage: grep [-ivnc] PATTERN\n");return 1;}
         unsigned hits=0;
         for(size_t k=0;k<cnt;k++){
             if(contains(L[k].p,L[k].n,v[i],icase)!=inv){
                 hits++;
-                if(!count)cap_span(dst,L[k].p,L[k].n);
+                if(!count){
+                    if(num){char pfx[24];snprintf(pfx,sizeof pfx,"%u:",(unsigned)(k+1));cap_put(dst,pfx);}
+                    cap_span(dst,L[k].p,L[k].n);
+                }
             }
         }
         if(count){char t[24];snprintf(t,sizeof t,"%u\n",hits);cap_put(dst,t);}
@@ -77,7 +80,8 @@ static int run_filter(char **v,int n,const capbuf *in,capbuf *dst){
     if(eq(f,"head")||eq(f,"tail")){
         unsigned want=10;
         if(n==3 && eq(v[1],"-n")){if(!num_arg(v[2],MAX_LINES,&want)){cap_put(dst,"ERR pipe: -n 1..4096\n");return 1;}}
-        else if(n!=1){cap_put(dst,"ERR pipe usage: head|tail [-n N]\n");return 1;}
+        else if(n==2 && v[1][0]=='-' && v[1][1]>='0' && v[1][1]<='9'){if(!num_arg(v[1]+1,MAX_LINES,&want)){cap_put(dst,"ERR pipe: -n 1..4096\n");return 1;}}
+        else if(n!=1){cap_put(dst,"ERR pipe usage: head|tail [-n N|-N]\n");return 1;}
         const bool head=eq(f,"head");
         const size_t from=head?0:(cnt>want?cnt-want:0);
         const size_t to=head?(cnt<want?cnt:want):cnt;
@@ -163,12 +167,17 @@ static int run_compound(wb_shell_engine *s,const char *line,wb_out *out,const wb
             continue; /* tolerate "cmd ;" */
         }
         const bool needs_capture=ns>1 || (k+1<nseg && conn[k+1]==1);
-        if(!needs_capture){rc=wb_shell_run_one(s,st[0],out,ops);prev_ok=true;continue;}
+        if(!needs_capture){
+            rc=wb_shell_run_one(s,st[0],out,ops);
+            if(rc==2){prev_ok=false;rc=0;}else prev_ok=true;
+            continue;
+        }
         A.n=0;A.over=false;
         wb_out cap={&A,cap_write};
         rc=wb_shell_run_one(s,st[0],&cap,ops);
         if(rc<0)break;
-        bool ok=!has_err_line(&A);
+        bool ok=(rc!=2)&&!has_err_line(&A);
+        if(rc==2)rc=0;
         for(int j=1;j<ns;j++){
             char wbuf[WB_SH_LINE+1],*v[NWORDS];const int n=split(st[j],wbuf,v);
             B.n=0;B.over=false;
@@ -191,5 +200,6 @@ int wb_shell_run(wb_shell_engine *s,const char *line,wb_out *out,const wb_shell_
         if(z<=WB_SH_LINE && has_operator(line))return run_compound(s,line,out,ops);
     }
 #endif
-    return wb_shell_run_one(s,line,out,ops);
+    int rc=wb_shell_run_one(s,line,out,ops);
+    return rc==2?0:rc;
 }
