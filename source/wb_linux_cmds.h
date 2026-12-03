@@ -73,7 +73,8 @@ static bool wb_lx_name_ok(const char *s, size_t n) {
 static bool wb_lx_diag_rel_ok(const char *rel, bool text_only) {
     if (!strcmp(rel, "run.log") || !strcmp(rel, "startup.log") ||
         !strcmp(rel, "install.log") || !strcmp(rel, "timeline.txt") ||
-        !strcmp(rel, "testapp/result.txt"))
+        !strcmp(rel, "testapp/result.txt") || !strcmp(rel, "test-runner/result.txt") ||
+        !strcmp(rel, "test-runner/diag.log"))
         return true;
     return !text_only && !strcmp(rel, "shot.bmp");
 }
@@ -483,13 +484,23 @@ static int wb_lx_touch(const char *canon, wb_out *out, int *status) {
 }
 
 static int wb_lx_cp(const char *src, const char *dst_in, wb_out *out, int *status) {
+#ifdef WB_SHELL2
+    if (!wb_lx_readable_file(src, false)) {
+        *status = 1;
+        return wb_out_puts(out, "ERR cp source path-denied\n");
+    }
+    char src_nat[WB_LX_PATH_CAP];
+    wb_lx_native(src, src_nat);
+#else
     if (!tty_path(src)) {
         *status = 1;
         return wb_out_puts(out, "ERR cp source path-denied\n");
     }
+    const char *src_nat = src;
+#endif
     SceIoStat sst;
     memset(&sst, 0, sizeof sst);
-    if (sceIoGetstat(src, &sst) < 0 || !SCE_S_ISREG(sst.st_mode) || sst.st_size < 0) {
+    if (sceIoGetstat(src_nat, &sst) < 0 || !SCE_S_ISREG(sst.st_mode) || sst.st_size < 0) {
         *status = 1;
         return wb_out_puts(out, "ERR cp source not-a-file\n");
     }
@@ -530,7 +541,7 @@ static int wb_lx_cp(const char *src, const char *dst_in, wb_out *out, int *statu
         *status = 1;
         return wb_out_puts(out, "ERR cp stage-name\n");
     }
-    const int sfd = sceIoOpen(src, SCE_O_RDONLY, 0);
+    const int sfd = sceIoOpen(src_nat, SCE_O_RDONLY, 0);
     if (sfd < 0) { *status = 1; return wb_out_puts(out, "ERR cp open-source\n"); }
     const int dfd = open_staging(stage, NULL);
     if (dfd < 0) { (void)sceIoClose(sfd); *status = 1; return wb_out_puts(out, "ERR cp open-stage\n"); }

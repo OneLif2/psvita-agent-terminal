@@ -13,6 +13,7 @@
 #include "wb_err.h"
 #include "wb_head.h"
 #include "wb_out.h"
+#include "wb_runner_proto.h"
 #include "wb_sfo.h"
 #include "wb_sha256.h"
 #include "wb_ver.h"
@@ -41,7 +42,9 @@ static bool wb_ag_tid_ok(const char *t) {
 
 static bool wb_ag_tid_mutable(const char *t) {
     if (!wb_ag_tid_ok(t)) return false;
-    if (!strcmp(t, WB_TITLE_ID) || !strcmp(t, WB_UPDATER_TITLE_ID) || !strncmp(t, "NPXS", 4))
+    if (!strcmp(t, WB_TITLE_ID) || !strcmp(t, WB_UPDATER_TITLE_ID) ||
+        !strcmp(t, WB_RUNNER_TITLE_ID) || !strcmp(t, WB_RUNNER_BG_TITLE_ID) ||
+        !strncmp(t, "NPXS", 4))
         return false;
     char sp[64];
     snprintf(sp, sizeof sp, "vs0:/app/%.9s", t);
@@ -405,9 +408,12 @@ static int wb_ag_launch(const char *tid, wb_out *out, int *status) {
     if (sceIoGetstat(sfo, &st) < 0) { *status = 1; return wb_out_puts(out, "ERR app-launch title-not-installed\n"); }
     char uri[48];
     snprintf(uri, sizeof uri, "psgm:play?titleid=%.9s", tid);
-    const int rc = sceAppMgrLaunchAppByUri(0xFFFFF, uri);
+    a.guard_grace = now_ms() + 15000;
+    const int rc = sceAppMgrLaunchAppByUri(WB_HANDOFF_APP_URI, uri);
+    wb_handoff_note("core->app-launch", rc);
     if (rc < 0) { *status = 1; return wb_out_printf(out, "ERR app-launch rc=0x%08X\n", (unsigned)rc); }
-    return wb_out_printf(out, "OK app-launch title=%s\n", tid);
+    a.updater_accepted = true;
+    return wb_out_printf(out, "OK app-launch title=%s; ssh will drop\n", tid);
 }
 
 static int wb_ag_uninstall(const char *tid, wb_out *out, int *status) {
@@ -431,6 +437,8 @@ static int wb_ag_prune(const char *tid_or_null, wb_out *out, int *status) {
                          tid_or_null ? tid_or_null : "all", removed, wb_app_local_count);
 }
 
+#include "wb_test_runner.h"
+
 static int wb_agent_app_command(const wb_cmd *cmd, wb_out *out, int *status) {
     if (!cmd || !out) { *status = 1; return WB_E_ARG; }
     if (!strcmp(cmd->name, "list-installed")) return wb_ag_list_installed(out, status);
@@ -440,6 +448,12 @@ static int wb_agent_app_command(const wb_cmd *cmd, wb_out *out, int *status) {
         return wb_ag_install_vpk(cmd->argv[0], out, status);
     if (!strcmp(cmd->name, "launch") && cmd->argc == 1)
         return wb_ag_launch(cmd->argv[0], out, status);
+    if (!strcmp(cmd->name, "close") && cmd->argc == 1)
+        return wb_ag_close(cmd->argv[0], out, status);
+    if (!strcmp(cmd->name, "test-run") && cmd->argc == 5)
+        return wb_ag_test_run(cmd, out, status);
+    if (!strcmp(cmd->name, "test-status") && (cmd->argc == 0 || cmd->argc == 1))
+        return wb_ag_test_status(cmd->argc == 1 && !strcmp(cmd->argv[0], "diag"), out, status);
     if (!strcmp(cmd->name, "uninstall") && cmd->argc == 1)
         return wb_ag_uninstall(cmd->argv[0], out, status);
     if (!strcmp(cmd->name, "prune") && (cmd->argc == 0 || cmd->argc == 1))

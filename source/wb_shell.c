@@ -519,8 +519,9 @@ static const char *topic_help(const char *t){
         "Probe data is NOT authenticated receiver readiness. close wb remains disabled until a real receiver is verified.\n";
     if(eq(t,"app"))return
         "app list | app running (alias: ps) | app plan VPK [CASE] | app install VPK | launch TITLE CASE JOB\n"
-        "Agent: app ls | app install-vpk INCOMING.vpk | app patch-eboot TITLE INCOMING.bin [--ver XX.YY] | app launch TITLE | app remove TITLE | app prune [TITLE]\n"
-        "(agent commands refuse INAP00018, INAP00019, NPXS* and vs0 system titles; patch-eboot keeps a backup and verifies SHA-256)\n"
+        "Agent: app ls | app install-vpk INCOMING.vpk | app patch-eboot TITLE INCOMING.bin [--ver XX.YY] | app launch TITLE | app close TITLE | app remove TITLE | app prune [TITLE]\n"
+        "Auto-test: app test-run TITLE [--duration 1..600] [--done-file PATH] [--done-grep FILE PATTERN] | app test-status [--diag]\n"
+        "(agent commands refuse INAP00018, INAP00019, INAP00021/22, NPXS* and vs0 system titles; patch-eboot keeps a backup and verifies SHA-256)\n"
         "app patch plan RJGM52237 01.16 INCOMING.bin | app patch apply RJGM52237 01.16 INCOMING.bin R S (owner signature)\n"
         "app status TITLE | app uninstall-plan TITLE | app uninstall TITLE TOKEN (same terminal, 120s)\n"
         "app status VSSH00001 | app uninstall VSSH00001 (only approved ssh-vita 1.4.2)\n"
@@ -714,9 +715,24 @@ static int wb_shell_run_one(wb_shell_engine *s,const char *line,wb_out *out,cons
         wb_cmd lc={0};lc.kind=WB_CMD_TERM_LINUX;strcpy(lc.name,"cp");lc.argc=2;
         if(!resolve(s->cwd,v[1],lc.argv[0]) || !resolve(s->cwd,v[2],lc.argv[1]))
             return say(out,"ERR invalid ux0 path\n");
+#ifdef WB_SHELL2
+        if(eq(lc.argv[0],"/") ||
+           (!strncmp(lc.argv[0],"ux0:/data/INAP00018",19) &&
+            strcmp(lc.argv[0],"ux0:/data/INAP00018/run.log") &&
+            strcmp(lc.argv[0],"ux0:/data/INAP00018/startup.log") &&
+            strcmp(lc.argv[0],"ux0:/data/INAP00018/install.log") &&
+            strcmp(lc.argv[0],"ux0:/data/INAP00018/timeline.txt") &&
+            strcmp(lc.argv[0],"ux0:/data/INAP00018/shot.bmp") &&
+            strcmp(lc.argv[0],"ux0:/data/INAP00018/testapp/result.txt") &&
+            strcmp(lc.argv[0],"ux0:/data/INAP00018/test-runner/result.txt") &&
+            strcmp(lc.argv[0],"ux0:/data/INAP00018/test-runner/diag.log")) ||
+           (strncmp(lc.argv[1],INCOMING,sizeof INCOMING-1) && !eq(lc.argv[1],INBOX_DIR)))
+            return say(out,"ERR path denied\n");
+#else
         if(strncmp(lc.argv[0],INCOMING,sizeof INCOMING-1) || !lc.argv[0][sizeof INCOMING-1] ||
            (strncmp(lc.argv[1],INCOMING,sizeof INCOMING-1) && !eq(lc.argv[1],INBOX_DIR)))
             return say(out,"ERR path denied\n");
+#endif
         return done(core_raw(ops,&lc,out));
     }
     if(eq(verb,"touch")){
@@ -895,11 +911,43 @@ static int wb_shell_run_one(wb_shell_engine *s,const char *line,wb_out *out,cons
     }
     if(eq(verb,"app")||eq(verb,"test")||eq(verb,"update")){
         if(eq(verb,"app")&&n>=2&&(eq(v[1],"ls")||eq(v[1],"list-installed")||eq(v[1],"install-vpk")||
-           eq(v[1],"patch-eboot")||eq(v[1],"launch")||eq(v[1],"remove")||eq(v[1],"prune"))){
+           eq(v[1],"patch-eboot")||eq(v[1],"launch")||eq(v[1],"close")||eq(v[1],"remove")||
+           eq(v[1],"prune")||eq(v[1],"test-run")||eq(v[1],"test-status"))){
             memset(&c,0,sizeof c);c.kind=WB_CMD_TERM_AGENT_APP;
             if(eq(v[1],"ls")||eq(v[1],"list-installed")){
                 if(n!=2)return say(out,"ERR usage: app ls\n");
                 strcpy(c.name,"list-installed");return done(core_raw(ops,&c,out));
+            }
+            if(eq(v[1],"test-status")){
+                if(n==2){strcpy(c.name,"test-status");return done(core_raw(ops,&c,out));}
+                if(n==3&&eq(v[2],"--diag")){strcpy(c.name,"test-status");strcpy(c.argv[0],"diag");c.argc=1;return done(core_raw(ops,&c,out));}
+                return say(out,"ERR usage: app test-status [--diag]\n");
+            }
+            if(eq(v[1],"test-run")){
+                if(n<3||strlen(v[2])!=9||strspn(v[2],"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")!=9)
+                    return say(out,"ERR usage: app test-run TITLE [--duration 1..600] [--done-file PATH] [--done-grep FILE PATTERN]\n");
+                strcpy(c.name,"test-run");strcpy(c.argv[0],v[2]);strcpy(c.argv[1],"30");c.argc=5;
+                int k=3;
+                while(k<n){
+                    if(eq(v[k],"--duration")&&k+1<n){
+                        const size_t dz=strlen(v[k+1]);unsigned dv=0;
+                        if(!dz||dz>3||strspn(v[k+1],"0123456789")!=dz)
+                            return say(out,"ERR app-test-run --duration must be 1..600\n");
+                        for(size_t j=0;j<dz;j++)dv=dv*10u+(unsigned)(v[k+1][j]-'0');
+                        if(dv<1||dv>600)return say(out,"ERR app-test-run --duration must be 1..600\n");
+                        strcpy(c.argv[1],v[k+1]);k+=2;
+                    }else if(eq(v[k],"--done-file")&&k+1<n){
+                        if(!resolve(s->cwd,v[k+1],c.argv[2])||strncmp(c.argv[2],"ux0:/",5)||!strncmp(c.argv[2],"ux0:/data/INAP00018",19))
+                            return say(out,"ERR app-test-run invalid --done-file ux0 path\n");
+                        k+=2;
+                    }else if(eq(v[k],"--done-grep")&&k+2<n){
+                        const size_t pz=strlen(v[k+2]);
+                        if(!pz||pz>=96||!resolve(s->cwd,v[k+1],c.argv[3])||strncmp(c.argv[3],"ux0:/",5)||!strncmp(c.argv[3],"ux0:/data/INAP00018",19))
+                            return say(out,"ERR app-test-run invalid --done-grep FILE PATTERN\n");
+                        strcpy(c.argv[4],v[k+2]);k+=3;
+                    }else return say(out,"ERR usage: app test-run TITLE [--duration 1..600] [--done-file PATH] [--done-grep FILE PATTERN]\n");
+                }
+                return done(core_raw(ops,&c,out));
             }
             if(eq(v[1],"prune")){
                 if(n==2){strcpy(c.name,"prune");return done(core_raw(ops,&c,out));}
@@ -924,8 +972,8 @@ static int wb_shell_run_one(wb_shell_engine *s,const char *line,wb_out *out,cons
                 return done(core_raw(ops,&c,out));
             }
             if(n!=3||strlen(v[2])!=9||strspn(v[2],"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")!=9)
-                return say(out,"ERR usage: app launch|remove TITLE (9-character title id)\n");
-            strcpy(c.name,eq(v[1],"launch")?"launch":"uninstall");strcpy(c.argv[0],v[2]);c.argc=1;
+                return say(out,"ERR usage: app launch|close|remove TITLE (9-character title id)\n");
+            strcpy(c.name,eq(v[1],"launch")?"launch":(eq(v[1],"close")?"close":"uninstall"));strcpy(c.argv[0],v[2]);c.argc=1;
             return done(core_raw(ops,&c,out));
         }
         if(eq(verb,"app")&&n>=3&&wb_remove_id(v[2])&&

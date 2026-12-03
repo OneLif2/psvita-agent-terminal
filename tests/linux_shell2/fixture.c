@@ -2,6 +2,7 @@
  * ; && | compound commands, text filters, grep/find/hexdump, echo, private
  * path denials and agent app parsing. No Vita access. */
 #include "wb_shell.h"
+#include "wb_runner_proto.h"
 #include "wb_sha256.h"
 #include "wb_screen_mirror.h"
 #include "wb_xfer_ui.h"
@@ -108,7 +109,7 @@ static int scePowerIsBatteryCharging(void) { return 0; }
 #include "wb_linux_cmds.h"
 
 static char outbuf[16384];
-static wb_cmd last_agent;
+static wb_cmd last_agent, last_lx;
 static int sink(void *ctx, const char *p, size_t n) {
     (void)ctx; size_t u = strlen(outbuf); assert(u + n < sizeof outbuf);
     memcpy(outbuf + u, p, n); outbuf[u + n] = 0; return 0;
@@ -118,7 +119,11 @@ static int ls_stub(void *ctx, const char *p, bool l, wb_out *o) { (void)ctx; (vo
 static int cat_stub(void *ctx, const char *p, wb_out *o) { (void)ctx; return wb_out_printf(o, "CAT %s\n", p); }
 static int core_dispatch(void *ctx, const wb_cmd *c, wb_out *o) {
     (void)ctx; int status = 0;
-    if (c->kind == WB_CMD_TERM_LINUX) return wb_linux_command(c, "192.0.2.10", o, &status);
+    if (c->kind == WB_CMD_TERM_LINUX) {
+        last_lx = *c;
+        if (!strcmp(c->name, "cp")) return wb_out_printf(o, "CP %s -> %s\n", c->argv[0], c->argv[1]);
+        return wb_linux_command(c, "192.0.2.10", o, &status);
+    }
     if (c->kind == WB_CMD_TERM_AGENT_APP) { last_agent = *c; return wb_out_printf(o, "AGENT %s %d\n", c->name, c->argc); }
     return wb_out_puts(o, "OTHER\n");
 }
@@ -255,9 +260,34 @@ int main(void) {
     run("app prune RJGP52237"); assert(HAS("AGENT prune 1") && !strcmp(last_agent.argv[0], "RJGP52237"));
     run("app prune bad"); assert(HAS("ERR usage: app prune"));
     run("app launch RJGM52237"); assert(HAS("AGENT launch 1"));
-    run("app remove rjgm52237"); assert(HAS("ERR usage: app launch|remove"));
+    run("app close SOTNPERF1"); assert(HAS("AGENT close 1") && !strcmp(last_agent.argv[0], "SOTNPERF1"));
+    run("app remove rjgm52237"); assert(HAS("ERR usage: app launch|close|remove"));
+    run("app test-status"); assert(HAS("AGENT test-status 0"));
+    run("app test-status --diag"); assert(HAS("AGENT test-status 1") && !strcmp(last_agent.argv[0], "diag"));
+    run("app test-run SOTNPERF1 --duration 90 --done-file /inbox/done.txt --done-grep /inbox/sotn.log DONE:");
+    assert(HAS("AGENT test-run 5") && !strcmp(last_agent.argv[0], "SOTNPERF1") &&
+           !strcmp(last_agent.argv[1], "90") && !strcmp(last_agent.argv[2], "ux0:/VITA-POC/done.txt") &&
+           !strcmp(last_agent.argv[3], "ux0:/VITA-POC/sotn.log") && !strcmp(last_agent.argv[4], "DONE:"));
+    run("app test-run SOTNPERF1 --duration 999"); assert(HAS("ERR app-test-run --duration must be 1..600"));
+    run("app test-run SOTNPERF1 --done-file ux0:/data/INAP00018/host.private"); assert(HAS("ERR app-test-run invalid --done-file"));
+    /* Cross-mount cp into /inbox allowed; private INAP00018 source and non-/inbox destination denied */
+    run("cp /ur0/tai/config.txt /inbox/cfg.txt");
+    assert(!strcmp(outbuf, "CP ur0:/tai/config.txt -> ux0:/VITA-POC/cfg.txt\n"));
+    run("cp ux0:/data/INAP00018/host.private /inbox/leak.txt"); assert(HAS("ERR path denied"));
+    run("cp /inbox/notes.txt ux0:/data/SOTNPERF1/evil.txt"); assert(HAS("ERR path denied"));
+    /* Shared test-runner job parser unit checks */
+    wb_tr_job pj;
+    const char good_job[] =
+        "magic=WBTR1\njob_id=0123456789abcdef\nsource_run=AD97C00DEEE87FE9\nwb_ver=02.23\n"
+        "title=SOTNPERF1\nduration_s=45\nissued_rtc_us=123456789\npre_crash_newest=-\n"
+        "done_file=ux0:/VITA-POC/done.txt\ndone_grep_file=ux0:/VITA-POC/sotn.log\ndone_grep_pat=DONE:\n";
+    assert(wb_tr_parse_job(good_job, strlen(good_job), &pj) && !strcmp(pj.title, "SOTNPERF1") &&
+           pj.duration_s == 45 && !strcmp(pj.done_grep_pat, "DONE:"));
+    const char bad_prot[] =
+        "magic=WBTR1\njob_id=0123456789abcdef\nwb_ver=02.23\ntitle=INAP00018\nduration_s=10\nissued_rtc_us=100\n";
+    assert(!wb_tr_parse_job(bad_prot, strlen(bad_prot), &pj));
     run("help linux"); assert(HAS("/ur0") && HAS("grep") && HAS("Up/Down history"));
-    run("help app"); assert(HAS("app patch-eboot"));
+    run("help app"); assert(HAS("app patch-eboot") && HAS("app test-run"));
     /* 02.22 shell polish checks: ls -la/-lah, colon paths, stat, head -N, pipe grep -n, echo -n, id/date/true/false, / tab */
     run("ls -la /ur0/tai"); assert(!strcmp(outbuf, "LS ur0:/tai\n"));
     run("ls -lah /ur0/tai"); assert(HAS("config.txt") && HAS("total 1 files"));

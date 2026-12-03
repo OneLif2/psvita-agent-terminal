@@ -397,18 +397,60 @@ static const char *initial_power_drain(uint64_t start,bool unattended,bool paire
 
 /* ---- network ---- */
 
+#include "wb_net_ready.h"
+
+_Static_assert((int)SCE_NETCTL_STATE_CONNECTED == (int)WB_NET_READY_STATE_CONNECTED,
+               "SCE_NETCTL_STATE_CONNECTED mismatch");
+
+static const char *net_stop_reason;
+
 static bool private_link(void) {
     SceNetCtlInfo ip = {0}, mask = {0};
     int s = 0;
     return sceNetCtlInetGetState(&s) == 0 && s == SCE_NETCTL_STATE_CONNECTED &&
         sceNetCtlInetGetInfo(SCE_NETCTL_INFO_GET_IP_ADDRESS, &ip) == 0 &&
         sceNetCtlInetGetInfo(SCE_NETCTL_INFO_GET_NETMASK, &mask) == 0 &&
-        !strcmp(ip.ip_address, a.ip) && !strcmp(mask.netmask, a.mask);
+        wb_net_addr_matches(ip.ip_address, mask.netmask, a.ip, a.mask, NULL, NULL);
+}
+
+static int net_ready_get_state(void *ctx, int *state_out) {
+    (void)ctx;
+    return sceNetCtlInetGetState(state_out);
+}
+static int net_ready_get_ip(void *ctx, char ip_out[16]) {
+    (void)ctx;
+    SceNetCtlInfo ip = {0};
+    const int rc = sceNetCtlInetGetInfo(SCE_NETCTL_INFO_GET_IP_ADDRESS, &ip);
+    if (rc == 0) wb_strcpy(ip_out, 16, ip.ip_address);
+    return rc;
+}
+static int net_ready_get_mask(void *ctx, char mask_out[16]) {
+    (void)ctx;
+    SceNetCtlInfo mask = {0};
+    const int rc = sceNetCtlInetGetInfo(SCE_NETCTL_INFO_GET_NETMASK, &mask);
+    if (rc == 0) wb_strcpy(mask_out, 16, mask.netmask);
+    return rc;
+}
+static uint64_t net_ready_now_ms(void *ctx) { (void)ctx; return now_ms(); }
+static void net_ready_delay_us(void *ctx, int us) { (void)ctx; sceKernelDelayThread(us); }
+
+static void net_log_ready_result(const wb_net_ready_result *r) {
+    char msg[116];
+    const int n = wb_net_format_log(r, msg, sizeof msg);
+    if (n > 0 && (size_t)n < sizeof msg) (void)log_event(msg);
+    net_stop_reason = r->stop_reason;
 }
 
 static bool net_setup(void) {
+    wb_net_ready_result r = {0};
+    net_stop_reason = "LAN ADDRESS NOT READY";
     if (sceSysmoduleIsLoaded(SCE_SYSMODULE_NET) != SCE_SYSMODULE_LOADED) {
-        if (sceSysmoduleLoadModule(SCE_SYSMODULE_NET) < 0) return false;
+        const int rc = sceSysmoduleLoadModule(SCE_SYSMODULE_NET);
+        if (rc < 0) {
+            wb_net_ready_init_fail(&r, "sysmodule", rc);
+            net_log_ready_result(&r);
+            return false;
+        }
         a.own_net_module = true;
     }
     enum { NET_POOL_BYTES = 2 * 1024 * 1024 };
@@ -421,16 +463,37 @@ static bool net_setup(void) {
         pool_sz = NET_POOL_BYTES;
     }
     SceNetInitParam p = { .memory = pool, .size = (int)pool_sz };
-    if (sceNetInit(&p) < 0) {
+    int init_rc = sceNetInit(&p);
+    if (init_rc < 0) {
         free(net_pool_raw);
         net_pool_raw = NULL;
         p = (SceNetInitParam){ .memory = workspace, .size = sizeof workspace };
-        if (sceNetInit(&p) < 0) return false;
+        init_rc = sceNetInit(&p);
+        if (init_rc < 0) {
+            wb_net_ready_init_fail(&r, "net-init", init_rc);
+            net_log_ready_result(&r);
+            return false;
+        }
     }
     a.net = true;
-    if (sceNetCtlInit() < 0) return false;
+    const int ctl_rc = sceNetCtlInit();
+    if (ctl_rc < 0) {
+        wb_net_ready_init_fail(&r, "netctl-init", ctl_rc);
+        net_log_ready_result(&r);
+        return false;
+    }
     a.ctl = true;
-    return private_link();
+    const wb_net_ready_ops ops = {
+        .ctx = NULL,
+        .get_state = net_ready_get_state,
+        .get_ip = net_ready_get_ip,
+        .get_mask = net_ready_get_mask,
+        .now_ms = net_ready_now_ms,
+        .delay_us = net_ready_delay_us
+    };
+    const bool ok = wb_net_wait_ready(&ops, a.ip, a.mask, &r);
+    net_log_ready_result(&r);
+    return ok;
 }
 
 
@@ -2252,6 +2315,8 @@ int main(void) {
     }
 
 out:
+    if (reason && !strcmp(reason, "LAN ADDRESS NOT READY") && net_stop_reason)
+        reason = net_stop_reason;
     wb_boost_clocks(false);
     (void)log_event(reason);
     if (owner_exit_from_listener && wb_vita_exists(WB_PENDING_PATH)) {
