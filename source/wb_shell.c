@@ -912,8 +912,15 @@ static int wb_shell_run_one(wb_shell_engine *s,const char *line,wb_out *out,cons
     if(eq(verb,"app")||eq(verb,"test")||eq(verb,"update")){
         if(eq(verb,"app")&&n>=2&&(eq(v[1],"ls")||eq(v[1],"list-installed")||eq(v[1],"install-vpk")||
            eq(v[1],"patch-eboot")||eq(v[1],"launch")||eq(v[1],"close")||eq(v[1],"remove")||
-           eq(v[1],"prune")||eq(v[1],"test-run")||eq(v[1],"test-status"))){
+           eq(v[1],"prune")||eq(v[1],"test-run")||eq(v[1],"test-status")||eq(v[1],"watchdog"))){
             memset(&c,0,sizeof c);c.kind=WB_CMD_TERM_AGENT_APP;
+            if(eq(v[1],"watchdog")){
+                if(n==2){strcpy(c.name,"watchdog");strcpy(c.argv[0],"status");c.argc=1;return done(core_raw(ops,&c,out));}
+                if(n==3&&(eq(v[2],"status")||eq(v[2],"enable")||eq(v[2],"disable")||eq(v[2],"reboot"))){
+                    strcpy(c.name,"watchdog");strcpy(c.argv[0],v[2]);c.argc=1;return done(core_raw(ops,&c,out));
+                }
+                return say(out,"ERR usage: app watchdog [status|enable|disable|reboot]\n");
+            }
             if(eq(v[1],"ls")||eq(v[1],"list-installed")){
                 if(n!=2)return say(out,"ERR usage: app ls\n");
                 strcpy(c.name,"list-installed");return done(core_raw(ops,&c,out));

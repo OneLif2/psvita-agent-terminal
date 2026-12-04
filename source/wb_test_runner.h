@@ -1,11 +1,12 @@
 #ifndef WB_TEST_RUNNER_H
 #define WB_TEST_RUNNER_H
-/* Direct closed-loop app test orchestration for Workbench 02.24+.
- * Launches target app directly via WB_HANDOFF_APP_URI without auxiliary bubbles,
- * binary instrumentation, or permission changes, and finalizes test verdict +
- * crash-dump diff upon return to INAP00018. Included from wb_agent_apps.h. */
+/* Universal & cooperative closed-loop app test orchestration for Workbench 02.25+.
+ * Supports BOTH unmodified PS Vita apps (via fail-safe *ALL wb_watchdog.suprx)
+ * and cooperative apps (via tools/wb_agent_sdk.h), launching directly via
+ * WB_HANDOFF_APP_URI without auxiliary LiveArea bubbles or binary patching. */
 
 #include "wb_runner_proto.h"
+#include "wb_tai_watchdog_vita.h"
 
 static int wb_runner_write_blob(const char *path, const uint8_t *data, size_t len) {
     const int fd = sceIoOpen(path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
@@ -102,7 +103,6 @@ static void wb_tr_finalize_pending_job(void) {
         (void)sceIoRemove(WB_PUBLIC_TEST_JOB);
         return;
     }
-    /* Do not finalize inside the launching session itself before handoff exit. */
     if (j.source_run[0] && strcmp(j.source_run, a.run_hex) == 0)
         return;
 
@@ -111,6 +111,13 @@ static void wb_tr_finalize_pending_job(void) {
     const uint64_t elapsed_s = (now_tick.tick > j.issued_rtc_us)
         ? (now_tick.tick - j.issued_rtc_us) / UINT64_C(1000000)
         : 0u;
+
+    char wd_trace[1024];
+    size_t wd_n = 0;
+    if (wb_vita_read_small(WB_WD_PUBLIC_LOG, wd_trace, sizeof wd_trace - 1u, &wd_n) != WB_OK)
+        wd_n = 0;
+    wd_trace[wd_n] = '\0';
+    const bool wd_timed_out = strstr(wd_trace, "reason=watchdog-timeout") != NULL;
 
     char post_crash[128];
     wb_tr_scan_newest_crash(post_crash);
@@ -128,7 +135,7 @@ static void wb_tr_finalize_pending_job(void) {
     }
 
     const char *verdict = "pass";
-    const char *reason = "returned";
+    const char *reason = wd_timed_out ? "watchdog-timeout" : "returned";
     if (crashed) {
         verdict = "crash";
         reason = "new-psp2dmp";
@@ -169,19 +176,23 @@ static void wb_tr_finalize_pending_job(void) {
     if (rlen > 0 && (size_t)rlen < sizeof rbody)
         (void)wb_runner_write_blob(WB_RUNNER_RESULT, (const uint8_t *)rbody, (size_t)rlen);
 
-    char dbody[512];
+    char dbody[1600];
     const int dlen = snprintf(dbody, sizeof dbody,
-                              "mode=direct job=%s title=%s source_run=%s return_run=%.16s "
-                              "elapsed_s=%llu verdict=%s reason=%s crash=%s\n",
+                              "mode=%s job=%s title=%s source_run=%s return_run=%.16s "
+                              "elapsed_s=%llu verdict=%s reason=%s crash=%s\n%s",
+                              wd_n > 0 ? "universal-watchdog" : "direct",
                               j.job_id, j.title,
                               j.source_run[0] ? j.source_run : "-",
                               a.run_hex, (unsigned long long)elapsed_s,
-                              verdict, reason, crashed ? post_crash : "-");
+                              verdict, reason, crashed ? post_crash : "-",
+                              wd_trace);
     if (dlen > 0 && (size_t)dlen < sizeof dbody)
         (void)wb_runner_write_blob(WB_RUNNER_DIAG, (const uint8_t *)dbody, (size_t)dlen);
 
     (void)sceIoRemove(WB_RUNNER_JOB);
     (void)sceIoRemove(WB_PUBLIC_TEST_JOB);
+    (void)sceIoRemove(WB_WD_PUBLIC_LOG);
+    (void)sceIoRemove(WB_WD_PUBLIC_STOP);
 }
 
 static int wb_ag_test_run(const wb_cmd *cmd, wb_out *out, int *status) {
@@ -229,6 +240,13 @@ static int wb_ag_test_run(const wb_cmd *cmd, wb_out *out, int *status) {
         }
     }
 
+    bool wd_cfg_ch = false, wd_sup_up = false;
+    const char *wd_step = "ok";
+    const int wd_rc = wb_tai_watchdog_ensure(&wd_cfg_ch, &wd_sup_up, &wd_step);
+    const char *wd_mode = (wd_rc != WB_OK)
+        ? "cooperative-only"
+        : (wd_cfg_ch ? "watchdog-installed-reload-needed" : "watchdog-ready");
+
     uint8_t rnd[8] = {0};
     if (sceKernelGetRandomNumber(rnd, sizeof rnd) < 0) {
         *status = 1;
@@ -254,6 +272,8 @@ static int wb_ag_test_run(const wb_cmd *cmd, wb_out *out, int *status) {
     (void)sceIoRemove(WB_RUNNER_DIAG);
     (void)sceIoRemove(WB_RUNNER_RESULT);
     (void)sceIoRemove(WB_RUNNER_REVOKE);
+    (void)sceIoRemove(WB_WD_PUBLIC_LOG);
+    (void)sceIoRemove(WB_WD_PUBLIC_STOP);
 
     char jbody[1024];
     const int jlen = snprintf(jbody, sizeof jbody,
@@ -278,17 +298,21 @@ static int wb_ag_test_run(const wb_cmd *cmd, wb_out *out, int *status) {
         return wb_out_puts(out, "ERR app-test-run job-write-failed\n");
     }
 
-    /* Cooperative public manifest in /inbox for wb_agent_sdk.h budget checks (no secrets). */
-    char pbody[512];
+    /* Public test job manifest read by both wb_watchdog.suprx (unmodified apps)
+     * and tools/wb_agent_sdk.h (cooperative apps). Contains zero secrets. */
+    char pbody[768];
     const int plen = snprintf(pbody, sizeof pbody,
                               "magic=WBTR1\n"
                               "job_id=%s\n"
                               "title=%s\n"
                               "duration_s=%u\n"
                               "issued_rtc_us=%llu\n"
-                              "done_file=%s\n",
+                              "done_file=%s\n"
+                              "done_grep_file=%s\n"
+                              "done_grep_pat=%s\n",
                               job_id, tid, (unsigned)dur,
-                              (unsigned long long)tick.tick, nat_done);
+                              (unsigned long long)tick.tick,
+                              nat_done, nat_grep, gpat);
     if (plen > 0 && (size_t)plen < sizeof pbody)
         (void)wb_runner_write_blob(WB_PUBLIC_TEST_JOB, (const uint8_t *)pbody, (size_t)plen);
 
@@ -311,8 +335,8 @@ static int wb_ag_test_run(const wb_cmd *cmd, wb_out *out, int *status) {
     }
 
     a.updater_accepted = true;
-    return wb_out_printf(out, "OK app-test-run job=%s title=%s duration_s=%u runner=direct source_run=%.16s; ssh will drop\n",
-                         job_id, tid, (unsigned)dur, a.run_hex);
+    return wb_out_printf(out, "OK app-test-run job=%s title=%s duration_s=%u runner=%s source_run=%.16s; ssh will drop\n",
+                         job_id, tid, (unsigned)dur, wd_mode, a.run_hex);
 }
 
 static int wb_ag_test_status(bool include_diag, wb_out *out, int *status) {

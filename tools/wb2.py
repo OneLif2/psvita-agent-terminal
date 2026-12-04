@@ -32,8 +32,8 @@ import wbterm as W
 
 HOST, PORT, USER = W.HOST, W.PORT, W.USER
 PIN = "HOST_SHA256"
-DEFAULT_VPK = ROOT / "build/workbench_0224.vpk"
-DEFAULT_BUILD_TAG = "02.24-auto-test"
+DEFAULT_VPK = ROOT / "build/workbench_0228.vpk"
+DEFAULT_BUILD_TAG = "02.28-auto-test"
 ANSI_SGR = re.compile(r"\x1b\[[0-9;]*m")
 ANSI_SGR_B = re.compile(rb"\x1b\[[0-9;]*m")
 PROMPT_RE = re.compile(rb"(?:pi@vita:[^\r\n]*\$ |(?:ux0|ur0|uma0):[^\r\n]*> )$")
@@ -544,6 +544,19 @@ def cmd_close_app(args):
     print(json.dumps({"identity": ident, "close": res}, indent=2))
 
 
+def cmd_watchdog(args):
+    verify_and_print_pin()
+    act = args.action or "status"
+    with W.paired_terminal() as t:
+        ident = t.check()
+        need(ident["host_sha256"] == PIN, "Terminal host pin mismatch")
+        if act == "reboot":
+            res = handoff_reply(t, "app watchdog reboot")
+        else:
+            res = pty_cmd(t, f"app watchdog {act}", timeout=30)
+    print(json.dumps({"identity": ident, "action": act, "reply": res}, indent=2))
+
+
 def cmd_test_status(args):
     verify_and_print_pin()
     with W.paired_terminal() as t:
@@ -752,6 +765,9 @@ def main():
     p_cl = sub.add_parser("close-app", help="Destroy a running background/other user title by TITLE_ID")
     p_cl.add_argument("title")
 
+    p_wd = sub.add_parser("watchdog", help="Inspect, enable, disable, or reload-reboot the universal *ALL test watchdog")
+    p_wd.add_argument("action", nargs="?", default="status", choices=["status", "enable", "disable", "reboot"])
+
     p_ts = sub.add_parser("test-status", help="Read latest autonomous test-runner result from Vita")
     p_ts.add_argument("--diag", action="store_true", help="Include INAP00021/INAP00022 runner diagnostic log")
 
@@ -783,6 +799,7 @@ def main():
         "patch-eboot": cmd_patch_eboot,
         "install-vpk": cmd_install_vpk,
         "close-app": cmd_close_app,
+        "watchdog": cmd_watchdog,
         "test-status": cmd_test_status,
         "run-test": cmd_run_test,
     }[args.sub](args)

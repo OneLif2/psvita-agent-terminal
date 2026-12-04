@@ -264,6 +264,10 @@ int main(void) {
     run("app remove rjgm52237"); assert(HAS("ERR usage: app launch|close|remove"));
     run("app test-status"); assert(HAS("AGENT test-status 0"));
     run("app test-status --diag"); assert(HAS("AGENT test-status 1") && !strcmp(last_agent.argv[0], "diag"));
+    run("app watchdog"); assert(HAS("AGENT watchdog 1") && !strcmp(last_agent.argv[0], "status"));
+    run("app watchdog enable"); assert(HAS("AGENT watchdog 1") && !strcmp(last_agent.argv[0], "enable"));
+    run("app watchdog disable"); assert(HAS("AGENT watchdog 1") && !strcmp(last_agent.argv[0], "disable"));
+    run("app watchdog evil"); assert(HAS("ERR usage: app watchdog"));
     run("app test-run SOTNPERF1 --duration 90 --done-file /inbox/done.txt --done-grep /inbox/sotn.log DONE:");
     assert(HAS("AGENT test-run 5") && !strcmp(last_agent.argv[0], "SOTNPERF1") &&
            !strcmp(last_agent.argv[1], "90") && !strcmp(last_agent.argv[2], "ux0:/VITA-POC/done.txt") &&
