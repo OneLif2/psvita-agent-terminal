@@ -57,8 +57,9 @@ python -B tests/app_running_table/run.py
 python -B tests/font_atlas/run.py
 ```
 
-## Building & Security
+## Building, Agent Skill & Security
 
+- AI Agent Skill (auto-discovered by Antigravity/Codex): [.agents/skills/psvita-agent-terminal/SKILL.md](.agents/skills/psvita-agent-terminal/SKILL.md)
 - Build prerequisites and frozen-input notes: [docs/BUILDING.md](docs/BUILDING.md)
 - Handover & architecture notes: [HANDOVER.md](HANDOVER.md)
 - Security & trust boundary: [SECURITY.md](SECURITY.md)

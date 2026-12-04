@@ -1,0 +1,4 @@
+interface:
+  display_name: "PS Vita Agent Terminal"
+  short_description: "Operate PS Vita over paired SSH, Turbo SFTP, and zero-popup closed-loop app testing"
+  default_prompt: "Use $psvita-agent-terminal to inspect, deploy, or run zero-popup closed-loop tests on the PS Vita via tools/wb2.py and verify live device receipts."
