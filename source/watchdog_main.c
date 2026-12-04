@@ -136,6 +136,56 @@ static int wd_launch_title(const char *tid) {
     return urc;
 }
 
+static int wd_close_other_user_apps(const char *keep_tid, unsigned *closed_count_out) {
+    if (closed_count_out) *closed_count_out = 0u;
+    SceInt32 app_ids[16];
+    wb_wd_zero(app_ids, sizeof app_ids);
+    const int n = sceAppMgrGetRunningAppIdListForShell(app_ids, 16);
+    char targets[16][12];
+    unsigned tcount = 0u;
+    if (n > 0) {
+        const int lim = n > 16 ? 16 : n;
+        for (int i = 0; i < lim && tcount < 16u; i++) {
+            if (app_ids[i] <= 0) continue;
+            SceUID pid = sceAppMgrGetProcessIdByAppIdForShell(app_ids[i]);
+            if (pid <= 0) pid = (SceUID)app_ids[i];
+            char name[32];
+            wb_wd_zero(name, sizeof name);
+            if (sceAppMgrGetNameById(pid, name) < 0 || !name[0]) continue;
+            if (!wb_wk_tid_control_ok(name)) continue;
+            if (keep_tid && wb_wd_streq(name, keep_tid)) continue;
+            bool dup = false;
+            for (unsigned j = 0; j < tcount; j++) {
+                if (wb_wd_streq(targets[j], name)) { dup = true; break; }
+            }
+            if (!dup) {
+                wb_wd_copy(targets[tcount], sizeof targets[tcount], name, 9u);
+                tcount++;
+            }
+        }
+    }
+    if (tcount == 0u) return 0;
+
+    int last_drc = 0;
+    for (unsigned i = 0; i < tcount; i++) {
+        const int rc = sceAppMgrDestroyAppByName(targets[i]);
+        if (rc < 0) last_drc = rc;
+    }
+    for (unsigned w = 0; w < 24u && !g_stop_flag; w++) {
+        bool any_left = false;
+        for (unsigned i = 0; i < tcount; i++) {
+            if (wd_title_running(targets[i], NULL)) { any_left = true; break; }
+        }
+        if (!any_left) break;
+        sceKernelDelayThread(250 * 1000);
+    }
+    /* Give SceShell time to finish tearing down the closed app card so the next
+     * LaunchAppByUri never displays "The following application will close". */
+    sceKernelDelayThread(350 * 1000);
+    if (closed_count_out) *closed_count_out = tcount;
+    return last_drc;
+}
+
 static unsigned wd_collect_running_apps(char *out, size_t cap) {
     SceInt32 app_ids[16];
     wb_wd_zero(app_ids, sizeof app_ids);
@@ -282,14 +332,17 @@ static void wd_handle_wake_client(int cfd, const uint8_t key[32]) {
             (void)wd_net_send_all(cfd, resp);
             return;
         }
-        int drc = 0;
-        if (force) {
-            drc = sceAppMgrDestroyOtherApp();
-            sceKernelDelayThread(600 * 1000);
-        }
+        /* Always close any currently running non-system user app cleanly via
+         * sceAppMgrDestroyAppByName() and wait for exit BEFORE launching the
+         * target app, preventing Sony's "The following application will close"
+         * popup on App 1 -> App 2 switches. */
+        unsigned closed_n = 0u;
+        const int drc = wd_close_other_user_apps(force ? NULL : req.title, &closed_n);
         const int urc = wd_launch_title(req.title);
         wd_buf_append(resp, sizeof resp, &pos, "OK LAUNCHED title=");
         wd_buf_append(resp, sizeof resp, &pos, req.title);
+        wd_buf_append(resp, sizeof resp, &pos, " closed=");
+        wd_buf_append(resp, sizeof resp, &pos, wd_u32_dec(dec + sizeof dec - 1, closed_n));
         wd_buf_append(resp, sizeof resp, &pos, " drc=0x");
         wd_hex32(hx, (uint32_t)drc);
         wd_buf_append(resp, sizeof resp, &pos, hx);
@@ -331,9 +384,11 @@ static void wd_handle_wake_client(int cfd, const uint8_t key[32]) {
     }
 
     if (req.verb == WB_WK_CLOSE_ALL) {
-        const int drc = sceAppMgrDestroyOtherApp();
-        sceKernelDelayThread(500 * 1000);
-        wd_buf_append(resp, sizeof resp, &pos, "OK CLOSED_ALL drc=0x");
+        unsigned closed_n = 0u;
+        const int drc = wd_close_other_user_apps(NULL, &closed_n);
+        wd_buf_append(resp, sizeof resp, &pos, "OK CLOSED_ALL closed=");
+        wd_buf_append(resp, sizeof resp, &pos, wd_u32_dec(dec + sizeof dec - 1, closed_n));
+        wd_buf_append(resp, sizeof resp, &pos, " drc=0x");
         wd_hex32(hx, (uint32_t)drc);
         wd_buf_append(resp, sizeof resp, &pos, hx);
         wd_buf_append(resp, sizeof resp, &pos, " proof=");
@@ -370,7 +425,7 @@ static void wd_handle_wake_client(int cfd, const uint8_t key[32]) {
         uint64_t crash_bytes = 0;
         wd_find_latest_crash(crash_name, &crash_bytes);
 
-        wd_buf_append(resp, sizeof resp, &pos, "OK INFO ver=02.29 wb_running=");
+        wd_buf_append(resp, sizeof resp, &pos, "OK INFO ver=02.30 wb_running=");
         wd_buf_append(resp, sizeof resp, &pos, wb_up ? "1" : "0");
         wd_buf_append(resp, sizeof resp, &pos, " bat=");
         wd_buf_append(resp, sizeof resp, &pos, wd_u32_dec(dec + sizeof dec - 1, bat >= 0 ? (unsigned)bat : 0u));
@@ -461,7 +516,7 @@ static int wd_wake_thread(SceSize args, void *argp) {
             }
             lfd = s;
             if (!logged_listen && wd_file_exists(WB_WD_PUBLIC_DIR)) {
-                wd_write_file(WB_WD_PUBLIC_BOOT, "WAKE_LISTEN port=2224 ver=02.29\n", false);
+                wd_write_file(WB_WD_PUBLIC_BOOT, "WAKE_LISTEN port=2224 ver=02.30\n", false);
                 logged_listen = true;
             }
         }
@@ -616,7 +671,7 @@ static int wd_shell_thread(SceSize args, void *argp) {
             /* Clear any stale pre-reboot job file and write boot confirmation. */
             (void)sceIoRemove(WB_WD_PUBLIC_JOB);
             (void)sceIoRemove(WB_WD_PUBLIC_STOP);
-            wd_write_file(WB_WD_PUBLIC_BOOT, "BOOT ok mode=shell ver=02.29\n", true);
+            wd_write_file(WB_WD_PUBLIC_BOOT, "BOOT ok mode=shell ver=02.30\n", true);
             break;
         }
         sceKernelDelayThread(500 * 1000);

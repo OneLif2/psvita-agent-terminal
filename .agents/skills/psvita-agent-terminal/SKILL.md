@@ -2,18 +2,18 @@
 name: psvita-agent-terminal
 description: >-
   Operate a PlayStation Vita running PS Vita Agent Terminal (Workbench 2.0 /
-  INAP00018, 02.29+) from a PC terminal over paired, host-pinned SSH, Turbo
+  INAP00018, 02.30+) from a PC terminal over paired, host-pinned SSH, Turbo
   SFTP, and the authenticated *main SceShell watchdog control plane (:2224) via
-  tools/wb2.py. Use when waking/opening or closing apps even while Agent
-  Terminal is closed, inspecting running apps/battery/clocks/crashes, browsing
-  or pulling Vita files, installing or hot-patching VPKs/eboots, running
-  zero-popup closed-loop tests on cooperative or unmodified apps, or performing
-  zero-button Workbench core updates.
+  tools/wb2.py. Use when waking/opening, switching, or closing apps with zero
+  popups even while Agent Terminal is closed, inspecting running
+  apps/battery/clocks/crashes, browsing or pulling Vita files, installing or
+  hot-patching VPKs/eboots, running zero-popup closed-loop tests on cooperative
+  or unmodified apps, or performing zero-button Workbench core updates.
 ---
 
 # PS Vita Agent Terminal (`psvita-agent-terminal`)
 
-Operate a PlayStation Vita running **PS Vita Agent Terminal (`INAP00018`, `02.29+`)** through the PC-side CLI `tools/wb2.py` over the owner's paired, host-pinned interactive SSH PTY (`:2222`), Turbo SFTP data plane, and the authenticated `*main` (`SceShell`) watchdog control plane (`:2224`, works even when `INAP00018` is closed).
+Operate a PlayStation Vita running **PS Vita Agent Terminal (`INAP00018`, `02.30+`)** through the PC-side CLI `tools/wb2.py` over the owner's paired, host-pinned interactive SSH PTY (`:2222`), Turbo SFTP data plane, and the authenticated `*main` (`SceShell`) watchdog control plane (`:2224`, works even when `INAP00018` is closed).
 
 ## Standing operational rules
 
@@ -31,11 +31,11 @@ Operate a PlayStation Vita running **PS Vita Agent Terminal (`INAP00018`, `02.29
 python -B tools/wb2.py wd info
 python -B tools/wb2.py wd ps
 
-# Remotely open Vita Agent Workbench (INAP00018) and wait for verified SSH LISTENING (0 buttons)
+# Remotely open/switch to Vita Agent Workbench (INAP00018) and wait for verified SSH LISTENING (0 buttons, 0 popups)
+# Automatically closes any other running user app before switching; add --force to restart INAP00018 if already open
 python -B tools/wb2.py wd open
-python -B tools/wb2.py wd open --force   # closes any foreground user app first
 
-# Launch or cleanly close any non-system user app directly from SceShell (0 popups)
+# Launch or switch directly to any non-system user app from SceShell (0 popups — auto-closes previous app)
 python -B tools/wb2.py wd launch <TITLE_ID>
 python -B tools/wb2.py wd close <TITLE_ID>
 python -B tools/wb2.py wd close-all

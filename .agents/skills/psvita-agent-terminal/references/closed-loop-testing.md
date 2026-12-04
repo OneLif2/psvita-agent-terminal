@@ -45,13 +45,14 @@ For apps you control the source of, optionally include the single-header helper 
 
 When both cooperative return and `*main` watchdog are active, `WbShellWd` observes `!wd_title_running(title)` (`reason=target-exited`), waits `800 ms` for the app's own relaunch, and only calls `LaunchAppByUri` if `INAP00018` is not already running.
 
-## Mode 3: Always-On Authenticated Watchdog Control Plane (`02.29+`, TCP `:2224`)
+## Mode 3: Always-On Authenticated Watchdog Control Plane (`02.30+`, TCP `:2224`)
 
 Even when `INAP00018` is closed, `wb_watchdog.suprx` (`WbShellWake` thread) exposes a fail-closed, mutual-HMAC (`WBWAKE1`) control plane inside `SceShell` on TCP port `2224`:
 - **Enrollment:** `wb2.py watchdog enable` generates/reuses a 256-bit random key in `~/.ssh/wb_wake.key` and enrolls it over paired SSH into `ux0:data/INAP00018/wake.key` (protected from raw shell/SFTP reads). If `wake.key` is missing, `:2224` stays closed.
+- **Zero-popup App 1 → App 2 switching:** Every `OPEN` and `LAUNCH:<TITLE>` enumerates running non-system user apps via `sceAppMgrGetRunningAppIdListForShell`, cleanly destroys any other running app via `sceAppMgrDestroyAppByName()`, waits until exit + `350 ms` settle, and only then launches the target app (preventing Sony's *"The following application will close"* popup). `--force` additionally restarts the target if it is already running.
 - **Verbs:** `OPEN`, `OPEN_FORCE`, `LAUNCH:<TITLE>`, `LAUNCH_FORCE:<TITLE>`, `CLOSE:<TITLE>`, `CLOSE_ALL`, `PS`, `INFO`, `SCREEN_ON`. Rejects `NPXS*` and `INAP00019`.
 - **Mutual Auth:** Server sends `WBWAKE1 CHALLENGE <32-hex-nonce>`, verifies client HMAC-SHA256 in constant time, and returns `proof=<32-hex>` HMAC-SHA256 so the PC verifies the Vita's identity before trusting the reply.
-- **Boot marker:** `/inbox/wb-watchdog-boot.log` contains both `BOOT ok mode=shell ver=02.29` and `WAKE_LISTEN port=2224 ver=02.29`.
+- **Boot marker:** `/inbox/wb-watchdog-boot.log` contains both `BOOT ok mode=shell ver=02.30` and `WAKE_LISTEN port=2224 ver=02.30`.
 
 ## Crash Detection
 

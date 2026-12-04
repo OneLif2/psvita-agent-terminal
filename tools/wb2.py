@@ -34,8 +34,8 @@ HOST, PORT, USER = W.HOST, W.PORT, W.USER
 WAKE_PORT = 2224
 WAKE_KEY_PATH = Path.home() / ".ssh" / "wb_wake.key"
 PIN = "HOST_SHA256"
-DEFAULT_VPK = ROOT / "build/workbench_0229.vpk"
-DEFAULT_BUILD_TAG = "02.29-auto-test"
+DEFAULT_VPK = ROOT / "build/workbench_0230.vpk"
+DEFAULT_BUILD_TAG = "02.30-auto-test"
 ANSI_SGR = re.compile(r"\x1b\[[0-9;]*m")
 ANSI_SGR_B = re.compile(rb"\x1b\[[0-9;]*m")
 PROMPT_RE = re.compile(rb"(?:pi@vita:[^\r\n]*\$ |(?:ux0|ur0|uma0):[^\r\n]*> )$")
@@ -565,7 +565,7 @@ def _load_or_create_wake_key(create: bool = False) -> tuple[bytes, str]:
     return bytes.fromhex(raw), raw
 
 
-def wd_rpc(verb: str, timeout: float = 8.0) -> dict:
+def wd_rpc(verb: str, timeout: float = 15.0) -> dict:
     """Mutual-HMAC WBWAKE1 client against *main SceShell watchdog on TCP :2224."""
     key_bytes, _ = _load_or_create_wake_key(create=False)
     with socket.create_connection((HOST, WAKE_PORT), timeout=timeout) as sock:
