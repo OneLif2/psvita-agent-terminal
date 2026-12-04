@@ -17,7 +17,7 @@
   `test-status`, `pull-any`, `push`, `pull`, `exec`.
 """
 from __future__ import annotations
-import argparse, hashlib, hmac, io, json, os, re, socket, struct, sys, time, zipfile
+import argparse, hashlib, hmac, io, json, os, re, secrets, socket, struct, sys, time, zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -31,9 +31,11 @@ import stage_review as F
 import wbterm as W
 
 HOST, PORT, USER = W.HOST, W.PORT, W.USER
+WAKE_PORT = 2224
+WAKE_KEY_PATH = Path.home() / ".ssh" / "wb_wake.key"
 PIN = "HOST_SHA256"
-DEFAULT_VPK = ROOT / "build/workbench_0228.vpk"
-DEFAULT_BUILD_TAG = "02.28-auto-test"
+DEFAULT_VPK = ROOT / "build/workbench_0229.vpk"
+DEFAULT_BUILD_TAG = "02.29-auto-test"
 ANSI_SGR = re.compile(r"\x1b\[[0-9;]*m")
 ANSI_SGR_B = re.compile(rb"\x1b\[[0-9;]*m")
 PROMPT_RE = re.compile(rb"(?:pi@vita:[^\r\n]*\$ |(?:ux0|ur0|uma0):[^\r\n]*> )$")
@@ -544,9 +546,124 @@ def cmd_close_app(args):
     print(json.dumps({"identity": ident, "close": res}, indent=2))
 
 
+def _load_or_create_wake_key(create: bool = False) -> tuple[bytes, str]:
+    p = WAKE_KEY_PATH
+    if p.is_file():
+        raw = p.read_text(encoding="utf8").strip().lower()
+        need(bool(re.fullmatch(r"[0-9a-f]{64}", raw)) and int(raw, 16) != 0,
+             f"Invalid wake key file: {p}")
+        return bytes.fromhex(raw), raw
+    if not create:
+        raise RuntimeError(f"Missing wake key {p}; run `wb2.py watchdog enable` over paired SSH first")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    raw = secrets.token_hex(32)
+    p.write_text(raw + "\n", encoding="utf8")
+    try:
+        os.chmod(p, 0o600)
+    except OSError:
+        pass
+    return bytes.fromhex(raw), raw
+
+
+def wd_rpc(verb: str, timeout: float = 8.0) -> dict:
+    """Mutual-HMAC WBWAKE1 client against *main SceShell watchdog on TCP :2224."""
+    key_bytes, _ = _load_or_create_wake_key(create=False)
+    with socket.create_connection((HOST, WAKE_PORT), timeout=timeout) as sock:
+        sock.settimeout(timeout)
+        buf = bytearray()
+        while b"\n" not in buf and len(buf) < 256:
+            chunk = sock.recv(128)
+            if not chunk:
+                break
+            buf.extend(chunk)
+        greet = buf.decode("ascii", "replace").strip()
+        m = re.fullmatch(r"WBWAKE1 CHALLENGE ([0-9a-f]{32})", greet)
+        need(m is not None, f"Unexpected WBWAKE1 challenge from {HOST}:{WAKE_PORT}: {greet!r}")
+        nonce = m.group(1)
+
+        mac = hmac.new(key_bytes, f"WBWAKE1|REQ|{nonce}|{verb}".encode("ascii"), hashlib.sha256).hexdigest()
+        sock.sendall(f"AUTH {verb} {mac}\n".encode("ascii"))
+
+        rbuf = bytearray()
+        while b"\n" not in rbuf and len(rbuf) < 1024:
+            chunk = sock.recv(512)
+            if not chunk:
+                break
+            rbuf.extend(chunk)
+        reply = rbuf.decode("ascii", "replace").strip()
+        need(reply.startswith("OK "), f"WBWAKE1 rejected {verb}: {reply!r}")
+        pm = re.search(r"\bproof=([0-9a-f]{32})\b", reply)
+        need(pm is not None, f"WBWAKE1 missing mutual-auth proof: {reply!r}")
+        expected_proof = hmac.new(
+            key_bytes, f"WBWAKE1|ACK|{nonce}|{verb}".encode("ascii"), hashlib.sha256
+        ).hexdigest()[:32]
+        need(hmac.compare_digest(pm.group(1), expected_proof), "WBWAKE1 server proof mismatch")
+
+        fields: dict[str, str] = {}
+        tokens = reply.split()
+        status_word = tokens[1] if len(tokens) > 1 else ""
+        for tok in tokens[2:]:
+            if "=" in tok:
+                k, v = tok.split("=", 1)
+                if k != "proof":
+                    fields[k] = v
+        out = {
+            "host": HOST,
+            "wake_port": WAKE_PORT,
+            "verb": verb,
+            "status": status_word,
+            "mutual_auth_verified": True,
+            "fields": fields,
+            "raw": reply,
+        }
+        if "apps" in fields:
+            apps_raw = fields["apps"]
+            parsed_apps = []
+            if apps_raw and apps_raw != "-":
+                for item in apps_raw.split(","):
+                    if "@0x" in item:
+                        nm, pid = item.split("@0x", 1)
+                        parsed_apps.append({"title": nm, "pid": "0x" + pid})
+                    else:
+                        parsed_apps.append({"title": item})
+            out["running_apps"] = parsed_apps
+        return out
+
+
+def _wait_for_ssh_ready(timeout_s: float = 25.0) -> tuple[dict, list[str]]:
+    deadline = time.monotonic() + timeout_s
+    last_err = None
+    while time.monotonic() < deadline:
+        try:
+            with W.paired_terminal() as t:
+                t.ch.settimeout(15)
+                ident = t.check()
+                need(ident["host_sha256"] == PIN, f"Unexpected host key after wake: {ident}")
+                wbs = pty_cmd(t, "wb status", timeout=15)
+                return ident, wbs
+        except Exception as exc:
+            last_err = repr(exc)
+            time.sleep(1.5)
+    raise RuntimeError(f"Timed out after {timeout_s:.0f}s waiting for INAP00018 SSH LISTENING ({last_err})")
+
+
+def ensure_ssh_awake(force: bool = False, timeout_s: float = 25.0) -> dict | None:
+    """If SSH :2222 is closed, wake INAP00018 via authenticated WBWAKE1 :2224."""
+    try:
+        with socket.create_connection((HOST, PORT), timeout=2.0):
+            return None
+    except OSError:
+        pass
+    verb = "OPEN_FORCE" if force else "OPEN"
+    wd = wd_rpc(verb)
+    ident, _ = _wait_for_ssh_ready(timeout_s=timeout_s)
+    return {"wake": wd, "identity": ident}
+
+
 def cmd_watchdog(args):
     verify_and_print_pin()
     act = args.action or "status"
+    wake_enroll_reply = None
     with W.paired_terminal() as t:
         ident = t.check()
         need(ident["host_sha256"] == PIN, "Terminal host pin mismatch")
@@ -554,7 +671,89 @@ def cmd_watchdog(args):
             res = handoff_reply(t, "app watchdog reboot")
         else:
             res = pty_cmd(t, f"app watchdog {act}", timeout=30)
-    print(json.dumps({"identity": ident, "action": act, "reply": res}, indent=2))
+            if act == "enable":
+                _, key_hex = _load_or_create_wake_key(create=True)
+                wake_enroll_reply = pty_cmd(t, f"app watchdog wake-key {key_hex}", timeout=30)
+    out = {"identity": ident, "action": act, "reply": res}
+    if wake_enroll_reply is not None:
+        out["wake_key_enroll"] = wake_enroll_reply
+    print(json.dumps(out, indent=2))
+
+
+def cmd_wd(args):
+    sub = args.wd_cmd
+    if sub == "open":
+        t0 = time.monotonic()
+        # Fast-path check if SSH is already listening
+        already = False
+        try:
+            with socket.create_connection((HOST, PORT), timeout=2.0):
+                already = True
+        except OSError:
+            already = False
+        if already and not args.force:
+            verify_and_print_pin()
+            ident, wbs = _wait_for_ssh_ready(timeout_s=10.0)
+            receipt = {
+                "utc": F.utc(),
+                "mode": "AUTHENTICATED_WATCHDOG_OPEN",
+                "physical_buttons_pressed": 0,
+                "already_listening": True,
+                "wake_rpc": None,
+                "identity": ident,
+                "wb_status": wbs,
+                "elapsed_s": round(time.monotonic() - t0, 2),
+            }
+        else:
+            verb = "OPEN_FORCE" if args.force else "OPEN"
+            wd = wd_rpc(verb)
+            verify_and_print_pin()
+            ident, wbs = _wait_for_ssh_ready(timeout_s=args.timeout)
+            receipt = {
+                "utc": F.utc(),
+                "mode": "AUTHENTICATED_WATCHDOG_OPEN",
+                "physical_buttons_pressed": 0,
+                "already_listening": False,
+                "wake_rpc": wd,
+                "identity": ident,
+                "wb_status": wbs,
+                "elapsed_s": round(time.monotonic() - t0, 2),
+            }
+        if args.receipt:
+            safe_write_json(Path(args.receipt).resolve(), receipt)
+        print(json.dumps(receipt, indent=2))
+        return
+
+    if sub == "launch":
+        tid = args.title.upper()
+        need(bool(re.fullmatch(r"[A-Z0-9]{9}", tid)), f"Invalid 9-char TITLE_ID: {args.title!r}")
+        verb = f"LAUNCH_FORCE:{tid}" if args.force else f"LAUNCH:{tid}"
+        print(json.dumps(wd_rpc(verb), indent=2))
+        return
+
+    if sub == "close":
+        tid = args.title.upper()
+        need(bool(re.fullmatch(r"[A-Z0-9]{9}", tid)), f"Invalid 9-char TITLE_ID: {args.title!r}")
+        print(json.dumps(wd_rpc(f"CLOSE:{tid}"), indent=2))
+        return
+
+    if sub == "close-all":
+        print(json.dumps(wd_rpc("CLOSE_ALL"), indent=2))
+        return
+
+    if sub == "ps":
+        print(json.dumps(wd_rpc("PS"), indent=2))
+        return
+
+    if sub == "info":
+        print(json.dumps(wd_rpc("INFO"), indent=2))
+        return
+
+    if sub == "screen-on":
+        print(json.dumps(wd_rpc("SCREEN_ON"), indent=2))
+        return
+
+    raise RuntimeError(f"Unknown wd subcommand: {sub}")
 
 
 def cmd_test_status(args):
@@ -725,6 +924,8 @@ def cmd_run_test(args):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--auto-wake", action="store_true",
+                    help="If INAP00018 :2222 is closed, wake it via authenticated *main watchdog :2224 first")
     sub = ap.add_subparsers(dest="sub", required=True)
 
     sub.add_parser("status", help="Show PC-verified host key + Vita status, storage, RAM & clocks")
@@ -765,8 +966,24 @@ def main():
     p_cl = sub.add_parser("close-app", help="Destroy a running background/other user title by TITLE_ID")
     p_cl.add_argument("title")
 
-    p_wd = sub.add_parser("watchdog", help="Inspect, enable, disable, or reload-reboot the universal *ALL test watchdog")
+    p_wd = sub.add_parser("watchdog", help="Inspect, enable (+enroll wake key), disable, or reload-reboot the *main watchdog")
     p_wd.add_argument("action", nargs="?", default="status", choices=["status", "enable", "disable", "reboot"])
+
+    p_wctl = sub.add_parser("wd", help="Authenticated *main SceShell watchdog control plane (works even when INAP00018 is closed)")
+    wsub = p_wctl.add_subparsers(dest="wd_cmd", required=True)
+    p_wo = wsub.add_parser("open", help="Open Vita Agent Workbench (INAP00018) and wait for verified SSH LISTENING")
+    p_wo.add_argument("--force", action="store_true", help="Cleanly close any running foreground user app first")
+    p_wo.add_argument("--timeout", type=float, default=25.0)
+    p_wo.add_argument("--receipt", help="Optional JSON receipt output path")
+    p_wl = wsub.add_parser("launch", help="Launch any non-system user app directly from SceShell")
+    p_wl.add_argument("title", help="9-char TITLE_ID (e.g. SOTNPERF1, VITASHELL)")
+    p_wl.add_argument("--force", action="store_true", help="Cleanly close any running foreground user app first")
+    p_wc = wsub.add_parser("close", help="Cleanly close a running non-system user app (0 popups)")
+    p_wc.add_argument("title", help="9-char TITLE_ID")
+    wsub.add_parser("close-all", help="Cleanly close any running foreground user app (returns to LiveArea)")
+    wsub.add_parser("ps", help="List currently running apps + PIDs from SceShell")
+    wsub.add_parser("info", help="Collect live Vita telemetry: running apps, battery, clocks, uptime, latest crash dump")
+    wsub.add_parser("screen-on", help="Wake Vita OLED display via ScePower")
 
     p_ts = sub.add_parser("test-status", help="Read latest autonomous test-runner result from Vita")
     p_ts.add_argument("--diag", action="store_true", help="Include INAP00021/INAP00022 runner diagnostic log")
@@ -788,6 +1005,8 @@ def main():
     p_rt.add_argument("--receipt", help="Optional path to save full JSON receipt")
 
     args = ap.parse_args()
+    if getattr(args, "auto_wake", False) and args.sub != "wd":
+        ensure_ssh_awake()
     {
         "status": cmd_status,
         "apps": cmd_apps,
@@ -800,6 +1019,7 @@ def main():
         "install-vpk": cmd_install_vpk,
         "close-app": cmd_close_app,
         "watchdog": cmd_watchdog,
+        "wd": cmd_wd,
         "test-status": cmd_test_status,
         "run-test": cmd_run_test,
     }[args.sub](args)

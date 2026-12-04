@@ -6,6 +6,7 @@
  * these helpers. */
 
 #include "wb_tai_config.h"
+#include "wb_wake_proto.h"
 #include "wb_watchdog_core.h"
 
 #define WB_TAI_CFG_PATH     "ur0:tai/config.txt"
@@ -190,7 +191,7 @@ static int wb_tai_watchdog_ensure(bool *cfg_changed_out, bool *suprx_updated_out
     return WB_OK;
 }
 
-static int wb_ag_watchdog(const char *action, wb_out *out, int *status) {
+static int wb_ag_watchdog(const char *action, const char *arg1, wb_out *out, int *status) {
     if (!g_ssh.authenticated || !g_ssh.mode.accepted || g_ssh.mode.mode != MODE_B_KEY ||
         !g_ssh.session || !g_ssh.channel || !g_ssh.shell || !g_ssh.shell_pty || g_ssh.sftp_ro) {
         *status = 1;
@@ -204,6 +205,7 @@ static int wb_ag_watchdog(const char *action, wb_out *out, int *status) {
         const bool suprx_ok = img_len > 0 &&
             wb_tai_file_matches_mem(WB_TAI_SUPRX_PATH, _binary_wb_watchdog_suprx_start, img_len, exp_hex);
         const bool bak_ok = wb_vita_exists(WB_TAI_CFG_BAK);
+        const bool wake_ok = wb_vita_exists(WB_WAKE_KEY_FILE);
         char *cfg = NULL;
         size_t cfg_len = 0;
         bool crlf = false, has_all = false, cfg_en = false;
@@ -212,10 +214,30 @@ static int wb_ag_watchdog(const char *action, wb_out *out, int *status) {
         free(cfg);
         return wb_out_printf(out,
                              "OK app-watchdog state=%s config_valid=%d config_enabled=%d suprx_match=%d "
-                             "backup_present=%d suprx_bytes=%u suprx_sha256=%s\n",
+                             "backup_present=%d wake_key=%d wake_port=%u suprx_bytes=%u suprx_sha256=%s\n",
                              (cfg_valid && cfg_en && suprx_ok) ? "enabled" : "disabled",
                              cfg_valid ? 1 : 0, cfg_en ? 1 : 0, suprx_ok ? 1 : 0,
-                             bak_ok ? 1 : 0, (unsigned)img_len, exp_hex);
+                             bak_ok ? 1 : 0, wake_ok ? 1 : 0, (unsigned)WB_WAKE_PORT,
+                             (unsigned)img_len, exp_hex);
+    }
+
+    if (!strcmp(act, "wake-key")) {
+        uint8_t key_raw[32];
+        if (!arg1 || !wb_wk_parse_key_hex(arg1, strlen(arg1), key_raw)) {
+            *status = 1;
+            return wb_out_puts(out, "ERR app-watchdog wake-key requires 64 nonzero hex chars\n");
+        }
+        char buf[66];
+        wb_wk_hex_encode(key_raw, 32u, buf);
+        buf[64] = '\n';
+        buf[65] = '\0';
+        const int rc = wb_tai_atomic_write_verified(WB_WAKE_KEY_FILE, WB_WAKE_KEY_NEW, WB_WAKE_KEY_PREV,
+                                                    (const uint8_t *)buf, 65u);
+        if (rc != WB_OK) {
+            *status = 1;
+            return wb_out_printf(out, "ERR app-watchdog wake-key write rc=%s\n", wb_err_name(rc));
+        }
+        return wb_out_printf(out, "OK app-watchdog wake_key=enrolled wake_port=%u\n", (unsigned)WB_WAKE_PORT);
     }
 
     if (!strcmp(act, "enable")) {
@@ -268,6 +290,7 @@ static int wb_ag_watchdog(const char *action, wb_out *out, int *status) {
         free(out_cfg);
         free(cfg);
         (void)sceIoRemove(WB_TAI_SUPRX_PATH);
+        (void)sceIoRemove(WB_WAKE_KEY_FILE);
         return wb_out_printf(out, "OK app-watchdog state=disabled config_changed=%d\n", changed ? 1 : 0);
     }
 
@@ -283,7 +306,7 @@ static int wb_ag_watchdog(const char *action, wb_out *out, int *status) {
     }
 
     *status = 1;
-    return wb_out_puts(out, "ERR app-watchdog usage: status|enable|disable|reboot\n");
+    return wb_out_puts(out, "ERR app-watchdog usage: status|enable|disable|reboot|wake-key <64-hex>\n");
 }
 
 #endif

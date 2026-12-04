@@ -15,7 +15,9 @@ All commands verify the pinned Vita SSH host key on the PC side before authentic
 | `install-vpk` | `wb2.py install-vpk [--keep] [--timeout N] <vpk>` | Upload & install any non-system user VPK via `ScePromoterUtil`. Refuses `INAP00018`, `INAP00019`, `NPXS*`, and `vs0:` titles. |
 | `patch-eboot` | `wb2.py patch-eboot [--ver XX.YY] [--keep] <TITLE_ID> <eboot.bin>` | Atomic `eboot.bin` hot-patch with backup, SHA-256 verification, optional `param.sfo` `APP_VER` update, and rollback on failure. |
 | `close-app` | `wb2.py close-app <TITLE_ID>` | Terminate another running non-protected user title by `TITLE_ID`. |
-| `watchdog` | `wb2.py watchdog [status\|enable\|disable\|reboot]` | Inspect, install/enable (`*main` in `ur0:tai/config.txt` with `config.txt.wb-bak`), disable/remove, or trigger a one-time cold reboot to reload taiHEN. |
+| `watchdog` | `wb2.py watchdog [status\|enable\|disable\|reboot]` | Inspect, install/enable (`*main` in `ur0:tai/config.txt` with `config.txt.wb-bak` + enrolls `~/.ssh/wb_wake.key` -> `ux0:data/INAP00018/wake.key`), disable/remove, or trigger a one-time cold reboot to reload taiHEN. |
+| `wd` | `wb2.py wd {open,launch,close,close-all,ps,info,screen-on}` | Authenticated `*main` `SceShell` control plane over TCP `:2224` (`WBWAKE1` mutual HMAC-SHA256) — works even when `INAP00018` is closed. |
+| `--auto-wake` | `wb2.py --auto-wake <subcommand>` | Global flag: if `:2222` is closed/unreachable, automatically wakes `INAP00018` via `:2224`, verifies pinned SSH host key on `:2222`, and executes `<subcommand>`. |
 | `test-status` | `wb2.py test-status [--diag]` | Read the latest autonomous test-runner verdict (`--diag` includes `wb-watchdog-last.log`). |
 | `run-test` | `wb2.py run-test <TITLE_OR_VPK> [options]` | End-to-end closed-loop install/patch -> launch -> monitor -> zero-popup close -> return to `SSH LISTENING` -> pull logs -> save JSON receipt. |
 | `update` | `wb2.py update [--build-tag TAG] [--receipt FILE] [vpk]` | Zero-button Workbench core self-update (`WBQ2` stage -> `INAP00019` atomic promote -> reconnect verify -> `/inbox` cleanup). |

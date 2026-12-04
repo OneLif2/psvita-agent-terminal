@@ -7,7 +7,7 @@
  * VPK install path plus an in-process payload swap so the owner's SSH
  * connection survives the update. */
 
-#define WB_VERSION      "02.28"
+#define WB_VERSION      "02.29"
 #define WB_BUILD_TAG    WB_VERSION "-auto-test"
 #define WB_PAYLOAD_ABI  3u
 #define WB_PROTO        "wb10"

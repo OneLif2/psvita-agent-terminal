@@ -919,7 +919,10 @@ static int wb_shell_run_one(wb_shell_engine *s,const char *line,wb_out *out,cons
                 if(n==3&&(eq(v[2],"status")||eq(v[2],"enable")||eq(v[2],"disable")||eq(v[2],"reboot"))){
                     strcpy(c.name,"watchdog");strcpy(c.argv[0],v[2]);c.argc=1;return done(core_raw(ops,&c,out));
                 }
-                return say(out,"ERR usage: app watchdog [status|enable|disable|reboot]\n");
+                if(n==4&&eq(v[2],"wake-key")&&strlen(v[3])==64u&&strspn(v[3],"0123456789abcdefABCDEF")==64u){
+                    strcpy(c.name,"watchdog");strcpy(c.argv[0],"wake-key");strcpy(c.argv[1],v[3]);c.argc=2;return done(core_raw(ops,&c,out));
+                }
+                return say(out,"ERR usage: app watchdog [status|enable|disable|reboot|wake-key <64-hex>]\n");
             }
             if(eq(v[1],"ls")||eq(v[1],"list-installed")){
                 if(n!=2)return say(out,"ERR usage: app ls\n");

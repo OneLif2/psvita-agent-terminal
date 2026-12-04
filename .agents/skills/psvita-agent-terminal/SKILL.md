@@ -2,17 +2,18 @@
 name: psvita-agent-terminal
 description: >-
   Operate a PlayStation Vita running PS Vita Agent Terminal (Workbench 2.0 /
-  INAP00018, 02.28+) from a PC terminal over paired, host-pinned SSH and Turbo
-  SFTP via tools/wb2.py. Use when checking Vita health, browsing/pulling Vita
-  files or crash dumps, installing or hot-patching VPKs/eboots, running
-  zero-popup autonomous closed-loop tests on cooperative or unmodified apps,
-  managing the *main SceShell watchdog, or performing zero-button Workbench
-  core updates.
+  INAP00018, 02.29+) from a PC terminal over paired, host-pinned SSH, Turbo
+  SFTP, and the authenticated *main SceShell watchdog control plane (:2224) via
+  tools/wb2.py. Use when waking/opening or closing apps even while Agent
+  Terminal is closed, inspecting running apps/battery/clocks/crashes, browsing
+  or pulling Vita files, installing or hot-patching VPKs/eboots, running
+  zero-popup closed-loop tests on cooperative or unmodified apps, or performing
+  zero-button Workbench core updates.
 ---
 
 # PS Vita Agent Terminal (`psvita-agent-terminal`)
 
-Operate a PlayStation Vita running **PS Vita Agent Terminal (`INAP00018`, `02.28+`)** through the PC-side CLI `tools/wb2.py` over the owner's paired, host-pinned interactive SSH PTY and Turbo SFTP data plane.
+Operate a PlayStation Vita running **PS Vita Agent Terminal (`INAP00018`, `02.29+`)** through the PC-side CLI `tools/wb2.py` over the owner's paired, host-pinned interactive SSH PTY (`:2222`), Turbo SFTP data plane, and the authenticated `*main` (`SceShell`) watchdog control plane (`:2224`, works even when `INAP00018` is closed).
 
 ## Standing operational rules
 
@@ -24,15 +25,35 @@ Operate a PlayStation Vita running **PS Vita Agent Terminal (`INAP00018`, `02.28
 
 ## Core workflows
 
-### 1. Check Vita health, storage, and watchdog readiness
+### 1. Always-on watchdog control plane (works even when Agent Terminal is closed!)
+```sh
+# Inspect live running apps, battery, charging, clocks, uptime, and latest crash dump
+python -B tools/wb2.py wd info
+python -B tools/wb2.py wd ps
+
+# Remotely open Vita Agent Workbench (INAP00018) and wait for verified SSH LISTENING (0 buttons)
+python -B tools/wb2.py wd open
+python -B tools/wb2.py wd open --force   # closes any foreground user app first
+
+# Launch or cleanly close any non-system user app directly from SceShell (0 popups)
+python -B tools/wb2.py wd launch <TITLE_ID>
+python -B tools/wb2.py wd close <TITLE_ID>
+python -B tools/wb2.py wd close-all
+python -B tools/wb2.py wd screen-on
+
+# Transparently auto-wake INAP00018 before any SSH command if :2222 is closed
+python -B tools/wb2.py --auto-wake status
+```
+
+### 2. Check Vita health, storage, and watchdog readiness
 ```sh
 python -B tools/wb2.py status
 python -B tools/wb2.py watchdog status
 python -B tools/wb2.py apps
 ```
-Confirm `ssh_listener=listening`, `foreground=ready`, `ux0:` free space, and (for testing unmodified apps) `state=enabled config_valid=1 suprx_match=1 backup_present=1`.
+Confirm `ssh_listener=listening`, `foreground=ready`, `ux0:` free space, and `state=enabled config_valid=1 suprx_match=1 backup_present=1 wake_key=1 wake_port=2224`.
 
-### 2. Run a zero-popup autonomous closed-loop app test (unmodified OR cooperative)
+### 3. Run a zero-popup autonomous closed-loop app test (unmodified OR cooperative)
 Works on **both** cooperative apps (`tools/wb_agent_sdk.h`) **and** 100% unmodified third-party/homebrew/game titles (including `+29 MiB RAM` `ATTRIBUTE2=12` games):
 
 ```sh
@@ -56,7 +77,7 @@ Verify the returned JSON receipt shows:
 - `"test_result": { "verdict": "pass", "target_running": "0", "crash_dump": "-" }`
 - In `"runner_diag"` (when `--diag` is passed): `ATTACHED mode=shell ... seen=1` and `TRIGGERED ... drc=0x00000000 urc=0x00000000`.
 
-### 3. Deploy, patch, transfer, or inspect files without running a test
+### 4. Deploy, patch, transfer, or inspect files without running a test
 ```sh
 # Install any non-system user VPK
 python -B tools/wb2.py install-vpk path/to/app.vpk
@@ -76,15 +97,15 @@ python -B tools/wb2.py exec "ls -lh /inbox && df -h"
 python -B tools/wb2.py exec "cat /inbox/wb-watchdog-boot.log"
 ```
 
-### 4. One-time universal watchdog setup (`02.28+`)
+### 5. One-time universal watchdog & wake-key setup (`02.29+`)
 Only required once per device (or after upgrading Workbench with a newer embedded `wb_watchdog.suprx`):
 ```sh
-python -B tools/wb2.py watchdog enable
+python -B tools/wb2.py watchdog enable   # installs ur0:tai/wb_watchdog.suprx + enrolls ~/.ssh/wb_wake.key
 python -B tools/wb2.py watchdog reboot
 ```
-Ask the owner to tap **Vita Agent Workbench** once after the cold reboot, then verify `BOOT ok mode=shell ver=02.28` via `wb2.py exec "cat /inbox/wb-watchdog-boot.log"`. To cleanly remove the plugin and restore `ur0:tai/config.txt`, run `wb2.py watchdog disable`.
+After the cold reboot, `SceShell` loads `wb_watchdog.suprx` and brings `:2224` online automatically (~10–15 s after boot) with **no need to tap Workbench** — run `wb2.py wd info` or `wb2.py wd open` directly from the PC! To cleanly remove both the plugin and `wake.key` and restore `ur0:tai/config.txt`, run `wb2.py watchdog disable`.
 
-### 5. Zero-button Workbench core self-update (`INAP00018`)
+### 6. Zero-button Workbench core self-update (`INAP00018`)
 ```sh
 python -B tools/wb2.py update path/to/workbench_XXXX.vpk --receipt out/ACCEPTANCE.json
 ```

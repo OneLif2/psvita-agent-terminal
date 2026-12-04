@@ -3,13 +3,13 @@
 *Formerly `vita-agent-workbench`.*
 
 Agent-operated, Linux-style SSH terminal, verified OTA deployment environment, and **zero-popup universal closed-loop app testing workbench** for PlayStation Vita.
-Reference development release: **`02.28` / `02.28-auto-test`** (source-only research snapshot — **no VPK, precompiled library, private key, or game package is distributed**).
+Reference development release: **`02.29` / `02.29-auto-test`** (source-only research snapshot — **no VPK, precompiled library, private key, or game package is distributed**).
 
 ## Highlights
 
-- **Universal Zero-Popup Closed-Loop App Testing (`02.28`, `tools/wb2.py run-test` + `ur0:tai/wb_watchdog.suprx`):**
+- **Universal Zero-Popup Closed-Loop App Testing (`02.29`, `tools/wb2.py run-test` + `ur0:tai/wb_watchdog.suprx`):**
   - Run **both cooperative apps (`tools/wb_agent_sdk.h`) AND 100% unmodified third-party/homebrew/game apps** (including `+29 MiB RAM` `ATTRIBUTE2=12` native games) in a single agent command: install/hot-patch (`--vpk` / `--eboot`), launch, capture logs (both `/inbox` and app-private `ux0:/data/<TITLE>/...` via `wb2.py pull-any`), automatically terminate the target cleanly with **zero Sony "The following application will close" popups and zero physical buttons**, and return straight to `SSH LISTENING`.
-  - Powered by a tiny (`8.2 KiB` compressed), zero-hook `*main` (`SceShell`) background daemon (`source/watchdog_main.c`, `source/wb_watchdog_core.h`) managed safely via paired-owner `app watchdog [status|enable|disable|reboot]` with a permanent untouched backup (`ur0:tai/config.txt.wb-bak`) and SHA-256 atomic swaps (`source/wb_tai_config.h`, `source/wb_tai_watchdog_vita.h`).
+  - Powered by a tiny (`12.7 KiB` compressed), zero-hook `*main` (`SceShell`) background daemon (`source/watchdog_main.c`, `source/wb_watchdog_core.h`) managed safely via paired-owner `app watchdog [status|enable|disable|reboot]` with a permanent untouched backup (`ur0:tai/config.txt.wb-bak`) and SHA-256 atomic swaps (`source/wb_tai_config.h`, `source/wb_tai_watchdog_vita.h`).
   - Zero `SceRtcUser` dependency (monotonic `sceKernelGetProcessTimeWide()` from `SceLibKernel`), weak `SceAppMgrUser` linkage (`-lSceAppMgr_stub_weak`), no taiHEN function hooks, and zero target-app modification.
 - **Linux-Style Interactive SSH Terminal (`WB_SHELL2`):**
   - Dynamic ANSI-colored prompt (`pi@vita:/ux0$ `) that updates live on `cd` (`cd ux0:/VITA-POC`, `cd /ur0/tai`, `cd /`, `cd -`, `cd ~`).
@@ -32,10 +32,11 @@ Reference development release: **`02.28` / `02.28-auto-test`** (source-only rese
 
 ## Verified Reference Build vs This Public Export
 
-The privately configured **`02.28` (`02.28-auto-test`)** reference build was compiled on Jetson (ARM32 VitaSDK) and verified live on a physical PS Vita:
+The privately configured **`02.29` (`02.29-auto-test`)** reference build was compiled on Jetson (ARM32 VitaSDK) and verified live on a physical PS Vita:
 - **Host gates:** `12/12` focused pin/security suites + `97/97` host regression suites passed (including `tai_watchdog`, `net_ready`, `linux_shell2`, `large_zip` 250 differential + 2,000 fuzz streams, `app_approve_native`, `sftp_interop`, `scp_stock`, and `WBQ2`).
 - **Live hardware (`0` physical buttons, `0` popups):**
-  - Zero-button self-update `02.27 -> 02.28` completed in `9.91 s`.
+  - Authenticated `*main` `SceShell` watchdog control plane (`WBWAKE1` mutual HMAC-SHA256 on TCP `:2224`): passed `8/8` live tests while `INAP00018` was closed (`wd screen-on`, `wd info` reporting `wb_running=0`/battery/clocks/uptime/crash, `wd launch VITASHELL`, `wd ps` showing `VITASHELL@0x...`, `wd close VITASHELL` with `0` popups, `wd open` launching `INAP00018` to verified `:2222` in `5.69 s`, and `wb2.py --auto-wake status`).
+  - Zero-button self-update `02.28 -> 02.29` completed in `12.14 s`.
   - Unmodified `VITASHELL` (`--duration 8`): `ATTACHED mode=shell`, `drc=0x00000000`, `urc=0x00000000`, `target_running=0`, `verdict=pass`, `roundtrip_s=13.05 s`.
   - Unmodified `SOTNPERF1` (`+29 MiB RAM` native game, `--duration 10`): `ATTACHED mode=shell`, `drc=0x00000000`, `urc=0x00000000`, `target_running=0`, `verdict=pass`, `roundtrip_s=17.53 s`.
   - See [docs/VALIDATION.md](docs/VALIDATION.md).

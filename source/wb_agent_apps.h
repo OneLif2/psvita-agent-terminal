@@ -454,8 +454,9 @@ static int wb_agent_app_command(const wb_cmd *cmd, wb_out *out, int *status) {
         return wb_ag_test_run(cmd, out, status);
     if (!strcmp(cmd->name, "test-status") && (cmd->argc == 0 || cmd->argc == 1))
         return wb_ag_test_status(cmd->argc == 1 && !strcmp(cmd->argv[0], "diag"), out, status);
-    if (!strcmp(cmd->name, "watchdog") && (cmd->argc == 0 || cmd->argc == 1))
-        return wb_ag_watchdog(cmd->argc == 1 ? cmd->argv[0] : "status", out, status);
+    if (!strcmp(cmd->name, "watchdog") && (cmd->argc == 0 || cmd->argc == 1 || cmd->argc == 2))
+        return wb_ag_watchdog(cmd->argc >= 1 ? cmd->argv[0] : "status",
+                              cmd->argc == 2 ? cmd->argv[1] : NULL, out, status);
     if (!strcmp(cmd->name, "uninstall") && cmd->argc == 1)
         return wb_ag_uninstall(cmd->argv[0], out, status);
     if (!strcmp(cmd->name, "prune") && (cmd->argc == 0 || cmd->argc == 1))

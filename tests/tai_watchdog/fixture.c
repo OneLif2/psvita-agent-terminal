@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "wb_tai_config.h"
+#include "wb_wake_proto.h"
 #include "wb_watchdog_core.h"
 
 static void test_tai_config(void) {
@@ -98,9 +99,86 @@ static void test_watchdog_core(void) {
     assert(!wb_wd_parse_job(evil_job, strlen(evil_job), &bad));
 }
 
+static void test_wake_proto(void) {
+    /* 1. NIST SHA-256("abc") test vector */
+    wb_wk_sha_ctx sc;
+    uint8_t dig[32];
+    char hex[65];
+    wb_wk_sha_init(&sc);
+    wb_wk_sha_update(&sc, "abc", 3u);
+    wb_wk_sha_final(&sc, dig);
+    wb_wk_hex_encode(dig, 32u, hex);
+    assert(strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0);
+
+    /* 2. RFC 4231 HMAC-SHA256 Test Case 1 & Test Case 2 */
+    uint8_t k1[20];
+    for (unsigned i = 0; i < 20u; i++) k1[i] = 0x0bu;
+    wb_wk_hmac_sha256(k1, sizeof k1, "Hi There", 8u, dig);
+    wb_wk_hex_encode(dig, 32u, hex);
+    assert(strcmp(hex, "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7") == 0);
+
+    wb_wk_hmac_sha256((const uint8_t *)"Jefe", 4u, "what do ya want for nothing?", 28u, dig);
+    wb_wk_hex_encode(dig, 32u, hex);
+    assert(strcmp(hex, "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843") == 0);
+
+    /* 3. Key parser: accepts 64 nonzero hex chars (+ optional newline), rejects short/all-zero/bad hex */
+    const char valid_key_hex[] = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n";
+    uint8_t key[32];
+    assert(wb_wk_parse_key_hex(valid_key_hex, strlen(valid_key_hex), key));
+    assert(key[0] == 0x01u && key[31] == 0xefu);
+    assert(!wb_wk_parse_key_hex("0000000000000000000000000000000000000000000000000000000000000000", 64u, key));
+    assert(!wb_wk_parse_key_hex("short", 5u, key));
+    assert(!wb_wk_parse_key_hex("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", 64u, key));
+
+    /* 4. Nonce generation uniqueness */
+    char n1[33], n2[33];
+    wb_wk_make_nonce(key, 1000000ULL, 1u, n1);
+    wb_wk_make_nonce(key, 1000000ULL, 2u, n2);
+    assert(strlen(n1) == 32u && strcmp(n1, n2) != 0);
+
+    /* 5. Authenticated challenge-response roundtrip across allowed verbs */
+    const char *verbs[] = {
+        "OPEN", "OPEN_FORCE", "LAUNCH:SOTNPERF1", "LAUNCH_FORCE:VITASHELL",
+        "CLOSE:VITASHELL", "CLOSE:INAP00018", "CLOSE_ALL", "PS", "INFO", "SCREEN_ON"
+    };
+    for (unsigned i = 0; i < sizeof verbs / sizeof verbs[0]; i++) {
+        char sig_in[128];
+        const size_t sl = wb_wk_build_sig_input(sig_in, sizeof sig_in, "REQ", n1, verbs[i]);
+        wb_wk_hmac_sha256(key, 32u, sig_in, sl, dig);
+        wb_wk_hex_encode(dig, 32u, hex);
+        char line[160];
+        snprintf(line, sizeof line, "AUTH %s %s\n", verbs[i], hex);
+        wb_wk_req req;
+        assert(wb_wk_parse_auth_line(line, strlen(line), &req));
+        assert(wb_wk_verify_req(key, n1, &req));
+        /* Replay with different nonce must fail */
+        assert(!wb_wk_verify_req(key, n2, &req));
+        /* Tampered MAC must fail */
+        req.mac[0] ^= 0x01u;
+        assert(!wb_wk_verify_req(key, n1, &req));
+        /* Proof generation */
+        char proof[33];
+        wb_wk_make_proof(key, n1, req.verb_raw, proof);
+        assert(strlen(proof) == 32u);
+    }
+
+    /* 6. Disallowed verbs / protected titles rejected at parse time */
+    const char *bad_verbs[] = {
+        "LAUNCH:NPXS10000", "CLOSE:NPXS10000", "CLOSE:INAP00019", "LAUNCH:INAP00019",
+        "LAUNCH:vitashell", "EXEC:sh", "REBOOT", "LAUNCH:SHORT"
+    };
+    for (unsigned i = 0; i < sizeof bad_verbs / sizeof bad_verbs[0]; i++) {
+        char line[160];
+        snprintf(line, sizeof line, "AUTH %s %s\n", bad_verbs[i], hex);
+        wb_wk_req req;
+        assert(!wb_wk_parse_auth_line(line, strlen(line), &req));
+    }
+}
+
 int main(void) {
     test_tai_config();
     test_watchdog_core();
-    puts("PASS tai_watchdog: config.txt safe *main migration/enable/disable/CRLF + watchdog poll");
+    test_wake_proto();
+    puts("PASS tai_watchdog: config.txt safe *main migration/enable/disable/CRLF + watchdog poll + WBWAKE1 HMAC");
     return 0;
 }

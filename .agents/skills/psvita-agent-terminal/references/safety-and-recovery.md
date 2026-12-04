@@ -36,7 +36,7 @@
 
 Keep these proven Vita `SceShell` (`*main`) requirements intact:
 - **Zero `SceRtcUser` imports:** `SceRtcUser` is not loaded at `*main` plugin init time; hard-linking `-lSceRtc_stub` causes `SceKernelModulemgr` to silently reject the module before `module_start` runs. Use `sceKernelGetProcessTimeWide()` from `SceLibKernel` instead.
-- **Weak `SceAppMgrUser` linkage:** Link `-lSceAppMgr_stub_weak -lSceIofilemgr_stub -lSceLibKernel_stub`.
+- **Weak dynamic stubs:** Link `-lSceAppMgr_stub_weak -lSceNet_stub_weak -lSceNetCtl_stub_weak -lScePower_stub_weak -lSceSysmodule_stub -lSceIofilemgr_stub -lSceLibKernel_stub`. Never call `sceNetTerm()` inside `SceShell` (`*main`).
 - **No `-s` flag on `vita-make-fself`:** Use `vita-make-fself -c` (`authid 0x2f00000000000001`, compressed); `-s` (`0x2f00000000000002`) restricts permissions and breaks plugin loading.
 - **Use `-e watchdog.yml` with `vita-elf-create`:** Avoid `vita-elf-create -m ...` on Windows VitaSDK builds (known heap UAF bug in `-m`).
 - **Keep `-nostartfiles -fno-builtin -fno-tree-loop-distribute-patterns`:** Prevents `R_ARM_JUMP_SLOT` libc PLT relocations that `vita-elf-create` rejects.

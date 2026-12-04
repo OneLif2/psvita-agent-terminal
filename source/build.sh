@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds Workbench v2.28 (SFO 02.28): the eboot core, the live-swappable payload and the
+# Builds Workbench v2.29 (SFO 02.29): the eboot core, the live-swappable payload and the
 # update VPK. Requires a VitaSDK with the libssh/mbedtls inputs 01.09 used.
 #
 #   VITASDK=/path/to/vitasdk \
@@ -49,11 +49,13 @@ python3 -B verify_helper_epoch.py "$b/updater"
 vita-pack-vpk -s "$b/updater/param.sfo" -b "$b/updater/eboot.bin" "$b/updater/updater_0119.vpk"
 ( cd "$b" && arm-vita-eabi-ld -r -b binary -o updater_res.o updater/eboot.bin updater/param.sfo )
 
-echo "== universal test watchdog (ur0:tai/wb_watchdog.suprx)"
+echo "== universal test watchdog + authenticated wake control plane (ur0:tai/wb_watchdog.suprx)"
 arm-vita-eabi-gcc $cflags -nostartfiles -fno-builtin \
   -fno-tree-loop-distribute-patterns \
   -Wl,-q,-e,module_start,-Map,"$b/watchdog.map" \
-  watchdog_main.c -lSceAppMgr_stub_weak -lSceIofilemgr_stub -lSceLibKernel_stub \
+  watchdog_main.c \
+  -lSceAppMgr_stub_weak -lSceNet_stub_weak -lSceNetCtl_stub_weak -lScePower_stub_weak \
+  -lSceSysmodule_stub -lSceIofilemgr_stub -lSceLibKernel_stub \
   -o "$b/wb_watchdog.elf"
 vita-elf-create -e watchdog.yml "$b/wb_watchdog.elf" "$b/wb_watchdog.velf"
 vita-make-fself -c "$b/wb_watchdog.velf" "$b/wb_watchdog.suprx"
@@ -121,10 +123,10 @@ b=pathlib.Path(sys.argv[1]).read_bytes()
 if hashlib.sha256(b).hexdigest()!="0e3a633929b7069a5a194c86bd92eb770515d1766101f597139af61b0a45a66b": raise SystemExit("unapproved payload image")
 PY
 echo "== package"
-vita-mksfoex -s TITLE_ID=INAP00018 -s APP_VER=02.28 'Vita Agent Workbench' "$b/param.sfo"
+vita-mksfoex -s TITLE_ID=INAP00018 -s APP_VER=02.29 'Vita Agent Workbench' "$b/param.sfo"
 vita-pack-vpk -s "$b/param.sfo" -b "$b/eboot.bin" \
   -a "$approved=workbench_payload.suprx" \
-  "$b/workbench_0228.vpk"
+  "$b/workbench_0229.vpk"
 
-ls -l "$b/eboot.bin" "$b/workbench_payload.suprx" "$b/workbench_0228.vpk"
-echo "== done: $b/workbench_0228.vpk"
+ls -l "$b/eboot.bin" "$b/workbench_payload.suprx" "$b/workbench_0229.vpk"
+echo "== done: $b/workbench_0229.vpk"
