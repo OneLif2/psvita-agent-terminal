@@ -34,8 +34,8 @@ HOST, PORT, USER = W.HOST, W.PORT, W.USER
 WAKE_PORT = 2224
 WAKE_KEY_PATH = Path.home() / ".ssh" / "wb_wake.key"
 PIN = "HOST_SHA256"
-DEFAULT_VPK = ROOT / "build/workbench_0230.vpk"
-DEFAULT_BUILD_TAG = "02.30-auto-test"
+DEFAULT_VPK = ROOT / "build/workbench_0231.vpk"
+DEFAULT_BUILD_TAG = "02.31-auto-test"
 ANSI_SGR = re.compile(r"\x1b\[[0-9;]*m")
 ANSI_SGR_B = re.compile(rb"\x1b\[[0-9;]*m")
 PROMPT_RE = re.compile(rb"(?:pi@vita:[^\r\n]*\$ |(?:ux0|ur0|uma0):[^\r\n]*> )$")
@@ -166,13 +166,22 @@ def open_sftp(quiet: bool = False):
     need(key.get_name() == pin.ALGO and hmac.compare_digest(pin.digest(key.asbytes()), expected), "Live SSH host key mismatch")
     tr.auth_publickey(USER, paramiko.ECDSAKey.from_private_key_file(str(owner)))
     need(tr.is_authenticated() and tr.is_active(), "Owner ECDSA key rejected")
-    return tr, paramiko.SFTPClient.from_transport(tr)
+    tr.set_keepalive(15)
+    sftp = paramiko.SFTPClient.from_transport(tr)
+    sftp.get_channel().settimeout(600.0)
+    return tr, sftp
 
 
 def sftp_push(local: Path, remote_leaf: str, quiet: bool = False) -> dict:
-    data = local.read_bytes()
-    total = len(data)
-    sha = hashlib.sha256(data).hexdigest()
+    total = local.stat().st_size
+    h = hashlib.sha256()
+    with local.open("rb") as f:
+        while True:
+            blk = f.read(1048576)
+            if not blk:
+                break
+            h.update(blk)
+    sha = h.hexdigest()
     t0 = time.perf_counter()
     tr, sftp = open_sftp(quiet=quiet)
     meter = None if quiet else W.TransferMeter()
@@ -189,11 +198,16 @@ def sftp_push(local: Path, remote_leaf: str, quiet: bool = False) -> dict:
             t_wr = time.perf_counter()
             if meter:
                 meter.update("SFTP PUT", 0, total)
-            for off in range(0, total, 32768):
-                chunk = data[off:off + 32768]
-                dst.write(chunk)
-                if meter:
-                    meter.update("SFTP PUT", off + len(chunk), total)
+            sent = 0
+            with local.open("rb") as src:
+                while True:
+                    chunk = src.read(32768)
+                    if not chunk:
+                        break
+                    dst.write(chunk)
+                    sent += len(chunk)
+                    if meter:
+                        meter.update("SFTP PUT", sent, total)
             dt_wr = max(time.perf_counter() - t_wr, 1e-6)
         dt = max(time.perf_counter() - t_xfer, 1e-6)
         sftp.close()
@@ -535,6 +549,58 @@ def cmd_install_vpk(args):
     verify_and_print_pin()
     out = _install_vpk_internal(args.vpk, keep=args.keep, timeout=args.timeout, quiet=True)
     print(json.dumps(out, indent=2))
+
+
+def cmd_put_data(args):
+    verify_and_print_pin()
+    local = Path(args.local).resolve()
+    need(local.is_file(), f"Missing local file: {local}")
+    tid = args.title.upper()
+    need(bool(re.fullmatch(r"[A-Z0-9]{9}", tid)), f"Invalid 9-char TITLE_ID: {args.title!r}")
+    dest_rel = (args.dest or local.name).replace("\\", "/").lstrip("/")
+    need(bool(dest_rel) and '"' not in dest_rel and len(dest_rel) < 104,
+         f"Invalid destination relative path: {dest_rel!r}")
+
+    t0 = time.monotonic()
+    stage_leaf = f"wb-data-{os.getpid()}-{int(time.time() * 1000) % 1000000}.tmp"
+    up = sftp_push(local, stage_leaf)
+    dest_full = f"ux0:/data/{tid}/{dest_rel}"
+    ov_flag = " --overwrite" if args.overwrite else ""
+    verify_out = None
+    with W.paired_terminal() as t:
+        ident = t.check()
+        need(ident["host_sha256"] == PIN, "Terminal host pin mismatch")
+        put_out = pty_cmd(t, f'app data-put {tid} "/inbox/{stage_leaf}" "{dest_rel}"{ov_flag}', timeout=60)
+        ok_line = next((ln for ln in put_out if ln.startswith("OK app-data-put ")), None)
+        if not ok_line:
+            # Clean up staged temp file if placement failed
+            try:
+                pty_cmd(t, f'rm "/inbox/{stage_leaf}"', timeout=15)
+            except Exception:
+                pass
+            raise RuntimeError(f"app data-put failed: {put_out}")
+        if args.verify_sha:
+            sha_timeout = max(120.0, (up["bytes"] / 2_000_000.0) + 90.0)
+            verify_out = pty_cmd(t, f'sha256sum "{dest_full}"', timeout=sha_timeout)
+            got = next((ln.split()[0].lower() for ln in verify_out if re.match(r"^[0-9a-fA-F]{64}\s", ln)), None)
+            need(got == up["sha256"], f"Post-move SHA-256 mismatch: expected {up['sha256']}, got {verify_out}")
+    receipt = {
+        "utc": F.utc(),
+        "mode": "VERIFIED_APP_DATA_PUT",
+        "identity": ident,
+        "title": tid,
+        "local": str(local),
+        "destination": dest_full,
+        "bytes": up["bytes"],
+        "sha256": up["sha256"],
+        "upload": up,
+        "place_reply": put_out,
+        "device_sha256_verify": verify_out,
+        "total_s": round(time.monotonic() - t0, 2),
+    }
+    if args.receipt:
+        safe_write_json(Path(args.receipt).resolve(), receipt)
+    print(json.dumps(receipt, indent=2))
 
 
 def cmd_close_app(args):
@@ -963,6 +1029,14 @@ def main():
     p_iv.add_argument("--keep", action="store_true")
     p_iv.add_argument("--timeout", type=float, default=1800.0)
 
+    p_pd = sub.add_parser("put-data", help="Upload and atomically place a file into ux0:/data/<USER_TITLE>/<DEST>")
+    p_pd.add_argument("title", help="9-char mutable user TITLE_ID (e.g. SOTNPERF2)")
+    p_pd.add_argument("local", help="Local file path on PC")
+    p_pd.add_argument("--dest", help="Relative destination path under ux0:/data/<TITLE>/ (default: local filename)")
+    p_pd.add_argument("--overwrite", action="store_true", help="Atomically replace existing destination file")
+    p_pd.add_argument("--verify-sha", action="store_true", help="Run post-move on-Vita sha256sum verification")
+    p_pd.add_argument("--receipt", help="Optional JSON receipt output path")
+
     p_cl = sub.add_parser("close-app", help="Destroy a running background/other user title by TITLE_ID")
     p_cl.add_argument("title")
 
@@ -1017,6 +1091,7 @@ def main():
         "pull-any": cmd_pull_any,
         "patch-eboot": cmd_patch_eboot,
         "install-vpk": cmd_install_vpk,
+        "put-data": cmd_put_data,
         "close-app": cmd_close_app,
         "watchdog": cmd_watchdog,
         "wd": cmd_wd,

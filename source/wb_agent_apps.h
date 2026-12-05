@@ -10,6 +10,7 @@
  * Always refuses INAP00018, INAP00019, NPXS titles and vs0 system titles.
  */
 #include "wb_cmd.h"
+#include "wb_data_put_policy.h"
 #include "wb_err.h"
 #include "wb_head.h"
 #include "wb_out.h"
@@ -439,6 +440,94 @@ static int wb_ag_prune(const char *tid_or_null, wb_out *out, int *status) {
 
 #include "wb_test_runner.h"
 
+static int wb_ag_data_put(const char *tid, const char *inbox_src, const char *dest_rel,
+                          bool overwrite, wb_out *out, int *status) {
+    if (!g_ssh.authenticated || !g_ssh.mode.accepted || g_ssh.mode.mode != MODE_B_KEY ||
+        !g_ssh.session || !g_ssh.channel || !g_ssh.shell || !g_ssh.shell_pty || g_ssh.sftp_ro) {
+        *status = 1;
+        return wb_out_puts(out, "ERR app-data-put paired interactive PTY required\n");
+    }
+    if (!wb_ag_tid_mutable(tid)) {
+        *status = 1;
+        return wb_out_puts(out, "ERR app-data-put protected-or-invalid title\n");
+    }
+    if (!inbox_src || strncmp(inbox_src, "ux0:/VITA-POC/", 14) != 0 ||
+        !wb_data_put_rel_ok(inbox_src + 14)) {
+        *status = 1;
+        return wb_out_puts(out, "ERR app-data-put source must be a regular file under /inbox\n");
+    }
+    if (!wb_data_put_rel_ok(dest_rel)) {
+        *status = 1;
+        return wb_out_puts(out, "ERR app-data-put invalid destination relative path\n");
+    }
+
+    SceIoStat src_st;
+    memset(&src_st, 0, sizeof src_st);
+    if (sceIoGetstat(inbox_src, &src_st) < 0 || !SCE_S_ISREG(src_st.st_mode) || src_st.st_size < 0) {
+        *status = 1;
+        return wb_out_puts(out, "ERR app-data-put missing-or-nonregular source\n");
+    }
+    const uint64_t expected_bytes = (uint64_t)src_st.st_size;
+
+    char root_dir[48];
+    snprintf(root_dir, sizeof root_dir, "ux0:/data/%.9s", tid);
+    (void)sceIoMkdir("ux0:/data", 0777);
+    (void)sceIoMkdir(root_dir, 0777);
+
+    char dst_path[160];
+    if (snprintf(dst_path, sizeof dst_path, "%s/%s", root_dir, dest_rel) >= (int)sizeof dst_path) {
+        *status = 1;
+        return wb_out_puts(out, "ERR app-data-put destination path too long\n");
+    }
+    /* Create any nested subdirectories under ux0:/data/<TITLE>/ */
+    for (char *s = dst_path + strlen(root_dir) + 1; *s; s++) {
+        if (*s == '/') {
+            *s = '\0';
+            (void)sceIoMkdir(dst_path, 0777);
+            *s = '/';
+        }
+    }
+
+    char prev_path[80];
+    snprintf(prev_path, sizeof prev_path, "%s/.wb-data-prev.tmp", root_dir);
+    SceIoStat dst_st;
+    memset(&dst_st, 0, sizeof dst_st);
+    const bool existed = (sceIoGetstat(dst_path, &dst_st) >= 0);
+    if (existed) {
+        if (SCE_S_ISDIR(dst_st.st_mode)) {
+            *status = 1;
+            return wb_out_puts(out, "ERR app-data-put destination-is-dir\n");
+        }
+        if (!overwrite) {
+            *status = 1;
+            return wb_out_puts(out, "ERR app-data-put exists (pass --overwrite)\n");
+        }
+        (void)sceIoRemove(prev_path);
+        if (sceIoRename(dst_path, prev_path) < 0) {
+            *status = 1;
+            return wb_out_puts(out, "ERR app-data-put backup-failed\n");
+        }
+    }
+
+    if (sceIoRename(inbox_src, dst_path) < 0) {
+        if (existed) (void)sceIoRename(prev_path, dst_path);
+        *status = 1;
+        return wb_out_puts(out, "ERR app-data-put rename-failed\n");
+    }
+
+    memset(&dst_st, 0, sizeof dst_st);
+    if (sceIoGetstat(dst_path, &dst_st) < 0 || !SCE_S_ISREG(dst_st.st_mode) ||
+        (uint64_t)dst_st.st_size != expected_bytes) {
+        (void)sceIoRemove(dst_path);
+        if (existed) (void)sceIoRename(prev_path, dst_path);
+        *status = 1;
+        return wb_out_puts(out, "ERR app-data-put verify-failed\n");
+    }
+    if (existed) (void)sceIoRemove(prev_path);
+    return wb_out_printf(out, "OK app-data-put title=%s bytes=%" PRIu64 " path=%s\n",
+                         tid, expected_bytes, dst_path);
+}
+
 static int wb_agent_app_command(const wb_cmd *cmd, wb_out *out, int *status) {
     if (!cmd || !out) { *status = 1; return WB_E_ARG; }
     if (!strcmp(cmd->name, "list-installed")) return wb_ag_list_installed(out, status);
@@ -446,6 +535,8 @@ static int wb_agent_app_command(const wb_cmd *cmd, wb_out *out, int *status) {
         return wb_ag_patch_eboot(cmd->argv[0], cmd->argv[1], cmd->argc == 3 ? cmd->argv[2] : NULL, out, status);
     if (!strcmp(cmd->name, "install-vpk") && cmd->argc == 1)
         return wb_ag_install_vpk(cmd->argv[0], out, status);
+    if (!strcmp(cmd->name, "data-put") && cmd->argc == 3)
+        return wb_ag_data_put(cmd->argv[0], cmd->argv[1], cmd->argv[2], cmd->force, out, status);
     if (!strcmp(cmd->name, "launch") && cmd->argc == 1)
         return wb_ag_launch(cmd->argv[0], out, status);
     if (!strcmp(cmd->name, "close") && cmd->argc == 1)

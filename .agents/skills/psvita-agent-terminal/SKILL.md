@@ -2,18 +2,20 @@
 name: psvita-agent-terminal
 description: >-
   Operate a PlayStation Vita running PS Vita Agent Terminal (Workbench 2.0 /
-  INAP00018, 02.30+) from a PC terminal over paired, host-pinned SSH, Turbo
+  INAP00018, 02.31+) from a PC terminal over paired, host-pinned SSH, Turbo
   SFTP, and the authenticated *main SceShell watchdog control plane (:2224) via
   tools/wb2.py. Use when waking/opening, switching, or closing apps with zero
   popups even while Agent Terminal is closed, inspecting running
-  apps/battery/clocks/crashes, browsing or pulling Vita files, installing or
-  hot-patching VPKs/eboots, running zero-popup closed-loop tests on cooperative
-  or unmodified apps, or performing zero-button Workbench core updates.
+  apps/battery/clocks/crashes, browsing or pulling Vita files, placing large
+  app data/media into ux0:/data/<USER_TITLE>/ (put-data / app data-put),
+  installing or hot-patching VPKs/eboots, running zero-popup closed-loop tests
+  on cooperative or unmodified apps, or performing zero-button Workbench core
+  updates.
 ---
 
 # PS Vita Agent Terminal (`psvita-agent-terminal`)
 
-Operate a PlayStation Vita running **PS Vita Agent Terminal (`INAP00018`, `02.30+`)** through the PC-side CLI `tools/wb2.py` over the owner's paired, host-pinned interactive SSH PTY (`:2222`), Turbo SFTP data plane, and the authenticated `*main` (`SceShell`) watchdog control plane (`:2224`, works even when `INAP00018` is closed).
+Operate a PlayStation Vita running **PS Vita Agent Terminal (`INAP00018`, `02.31+`)** through the PC-side CLI `tools/wb2.py` over the owner's paired, host-pinned interactive SSH PTY (`:2222`), Turbo SFTP data plane, and the authenticated `*main` (`SceShell`) watchdog control plane (`:2224`, works even when `INAP00018` is closed).
 
 ## Standing operational rules
 
@@ -84,6 +86,13 @@ python -B tools/wb2.py install-vpk path/to/app.vpk
 
 # Atomic eboot hot-patch (automatic backup + SHA-256 readback + rollback on SFO error)
 python -B tools/wb2.py patch-eboot <TITLE_ID> path/to/eboot.bin --ver 01.05
+
+# Upload & atomically place data/media (incl. large disc BINs, spaces & parentheses) into ux0:/data/<USER_TITLE>/
+# Never requires VitaShell; preserves existing files/save/ untouched; blocks INAP00018/INAP00019/NPXS*/vs0
+python -B tools/wb2.py put-data <TITLE_ID> local/file.bin --dest "Track 1 (Japan).bin" --overwrite --verify-sha
+
+# Move an already-uploaded file from /inbox (or /inbox/<subdir>/) into ux0:/data/<USER_TITLE>/ in O(1) time (zero re-upload)
+python -B tools/wb2.py exec 'app data-put <TITLE_ID> "/inbox/subdir/file.bin" "file.bin" --overwrite'
 
 # Upload to writable /inbox (ux0:/VITA-POC) via Turbo SFTP + SHA-256 verify
 python -B tools/wb2.py push local/file.bin remote_leaf.bin

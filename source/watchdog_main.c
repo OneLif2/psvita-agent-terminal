@@ -425,7 +425,7 @@ static void wd_handle_wake_client(int cfd, const uint8_t key[32]) {
         uint64_t crash_bytes = 0;
         wd_find_latest_crash(crash_name, &crash_bytes);
 
-        wd_buf_append(resp, sizeof resp, &pos, "OK INFO ver=02.30 wb_running=");
+        wd_buf_append(resp, sizeof resp, &pos, "OK INFO ver=02.31 wb_running=");
         wd_buf_append(resp, sizeof resp, &pos, wb_up ? "1" : "0");
         wd_buf_append(resp, sizeof resp, &pos, " bat=");
         wd_buf_append(resp, sizeof resp, &pos, wd_u32_dec(dec + sizeof dec - 1, bat >= 0 ? (unsigned)bat : 0u));
@@ -516,7 +516,7 @@ static int wd_wake_thread(SceSize args, void *argp) {
             }
             lfd = s;
             if (!logged_listen && wd_file_exists(WB_WD_PUBLIC_DIR)) {
-                wd_write_file(WB_WD_PUBLIC_BOOT, "WAKE_LISTEN port=2224 ver=02.30\n", false);
+                wd_write_file(WB_WD_PUBLIC_BOOT, "WAKE_LISTEN port=2224 ver=02.31\n", false);
                 logged_listen = true;
             }
         }
@@ -671,7 +671,7 @@ static int wd_shell_thread(SceSize args, void *argp) {
             /* Clear any stale pre-reboot job file and write boot confirmation. */
             (void)sceIoRemove(WB_WD_PUBLIC_JOB);
             (void)sceIoRemove(WB_WD_PUBLIC_STOP);
-            wd_write_file(WB_WD_PUBLIC_BOOT, "BOOT ok mode=shell ver=02.30\n", true);
+            wd_write_file(WB_WD_PUBLIC_BOOT, "BOOT ok mode=shell ver=02.31\n", true);
             break;
         }
         sceKernelDelayThread(500 * 1000);

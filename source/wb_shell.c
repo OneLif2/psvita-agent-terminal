@@ -116,7 +116,8 @@ bool wb_shell_streamed_app(const char *line){
            ((n==3 || n==4) && eq(v[0],"app") && eq(v[1],"plan")) ||
            ((n==6 || n==8) && eq(v[0],"app") && eq(v[1],"patch")) ||
            (n>=2 && eq(v[0],"app") && (eq(v[1],"list-installed")||eq(v[1],"ls")||
-                                       eq(v[1],"install-vpk")||eq(v[1],"patch-eboot"))) ||
+                                       eq(v[1],"install-vpk")||eq(v[1],"patch-eboot")||
+                                       eq(v[1],"data-put"))) ||
            eq(v[0],"ll") || (n>=2 && eq(v[0],"ls") && eq(v[1],"-lh")) ||
            eq(v[0],"sha256sum") || eq(v[0],"head") || eq(v[0],"tail") ||
            eq(v[0],"cp") || eq(v[0],"du") || eq(v[0],"grep") || eq(v[0],"find") ||
@@ -912,7 +913,8 @@ static int wb_shell_run_one(wb_shell_engine *s,const char *line,wb_out *out,cons
     if(eq(verb,"app")||eq(verb,"test")||eq(verb,"update")){
         if(eq(verb,"app")&&n>=2&&(eq(v[1],"ls")||eq(v[1],"list-installed")||eq(v[1],"install-vpk")||
            eq(v[1],"patch-eboot")||eq(v[1],"launch")||eq(v[1],"close")||eq(v[1],"remove")||
-           eq(v[1],"prune")||eq(v[1],"test-run")||eq(v[1],"test-status")||eq(v[1],"watchdog"))){
+           eq(v[1],"prune")||eq(v[1],"test-run")||eq(v[1],"test-status")||eq(v[1],"watchdog")||
+           eq(v[1],"data-put"))){
             memset(&c,0,sizeof c);c.kind=WB_CMD_TERM_AGENT_APP;
             if(eq(v[1],"watchdog")){
                 if(n==2){strcpy(c.name,"watchdog");strcpy(c.argv[0],"status");c.argc=1;return done(core_raw(ops,&c,out));}
@@ -970,6 +972,15 @@ static int wb_shell_run_one(wb_shell_engine *s,const char *line,wb_out *out,cons
                 if(n!=3||!resolve(s->cwd,v[2],c.argv[0])||strncmp(c.argv[0],INCOMING,sizeof INCOMING-1))
                     return say(out,"ERR usage: app install-vpk /inbox/FILE.vpk\n");
                 strcpy(c.name,"install-vpk");c.argc=1;return done(core_raw(ops,&c,out));
+            }
+            if(eq(v[1],"data-put")){
+                const bool ov=(n==6&&eq(v[5],"--overwrite"));
+                if((n!=5&&!ov)||strlen(v[2])!=9||strspn(v[2],"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")!=9||
+                   !resolve(s->cwd,v[3],c.argv[1])||strncmp(c.argv[1],INCOMING,sizeof INCOMING-1)||
+                   !v[4][0]||strlen(v[4])>=WB_CMD_ARG_MAX)
+                    return say(out,"ERR usage: app data-put TITLE /inbox/FILE DEST_REL [--overwrite]\n");
+                strcpy(c.name,"data-put");strcpy(c.argv[0],v[2]);strcpy(c.argv[2],v[4]);c.force=ov;c.argc=3;
+                return done(core_raw(ops,&c,out));
             }
             if(eq(v[1],"patch-eboot")){
                 const bool ver=n==6&&eq(v[4],"--ver");

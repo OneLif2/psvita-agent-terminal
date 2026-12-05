@@ -106,6 +106,7 @@ static int scePowerGetBatteryLifePercent(void) { return 50; }
 static int scePowerIsBatteryCharging(void) { return 0; }
 
 #define WB_LINUX_HOST_MOCK 1
+#include "wb_data_put_policy.h"
 #include "wb_linux_cmds.h"
 
 static char outbuf[16384];
@@ -258,6 +259,26 @@ int main(void) {
     assert(wb_shell_streamed_app("app patch-eboot RJGM52237 /inbox/eboot.bin"));
     run("app prune"); assert(HAS("AGENT prune 0"));
     run("app prune RJGP52237"); assert(HAS("AGENT prune 1") && !strcmp(last_agent.argv[0], "RJGP52237"));
+    /* 02.31: app data-put policy and quoted spaces/parentheses parsing */
+    assert(wb_data_put_rel_ok("game.cue"));
+    assert(wb_data_put_rel_ok("Akumajou Dracula X - Gekka no Yasoukyoku (Japan) (2M) (Track 1).bin"));
+    assert(wb_data_put_rel_ok("sub/dir/asset (1).bin"));
+    assert(!wb_data_put_rel_ok(""));
+    assert(!wb_data_put_rel_ok("/abs.bin"));
+    assert(!wb_data_put_rel_ok("trailing/"));
+    assert(!wb_data_put_rel_ok("../escape.bin"));
+    assert(!wb_data_put_rel_ok("a/../b.bin"));
+    assert(!wb_data_put_rel_ok("bad:colon.bin"));
+    assert(!wb_data_put_rel_ok("bad\\slash.bin"));
+    assert(!wb_data_put_rel_ok("trailing."));
+    assert(!wb_data_put_rel_ok("trailing "));
+    run("app data-put SOTNPERF2 /inbox/sotn-v15-full/wb-stage.tmp \"Akumajou Dracula X - Gekka no Yasoukyoku (Japan) (2M) (Track 1).bin\" --overwrite");
+    assert(HAS("AGENT data-put 3") && !strcmp(last_agent.argv[0], "SOTNPERF2") &&
+           !strcmp(last_agent.argv[1], "ux0:/VITA-POC/sotn-v15-full/wb-stage.tmp") &&
+           !strcmp(last_agent.argv[2], "Akumajou Dracula X - Gekka no Yasoukyoku (Japan) (2M) (Track 1).bin") &&
+           last_agent.force);
+    run("app data-put SOTNPERF2 ux0:/data/bad.tmp game.cue"); assert(HAS("ERR usage: app data-put"));
+    assert(wb_shell_streamed_app("app data-put SOTNPERF2 /inbox/a.tmp game.cue"));
     run("app prune bad"); assert(HAS("ERR usage: app prune"));
     run("app launch RJGM52237"); assert(HAS("AGENT launch 1"));
     run("app close SOTNPERF1"); assert(HAS("AGENT close 1") && !strcmp(last_agent.argv[0], "SOTNPERF1"));
