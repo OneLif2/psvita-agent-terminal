@@ -1,0 +1,9 @@
+PS Vita Agent Terminal (Workbench 2.0) — PC Client, SDK & Agent Skill
+Copyright (c) 2026 OneLif2
+
+This public repository distributes the PC client CLI (`tools/`), cooperative
+app SDK header (`tools/wb_agent_sdk.h`), AI Agent Skill
+(`.agents/skills/psvita-agent-terminal/`), and documentation under Apache-2.0.
+The PS Vita on-device core application (`INAP00018`), atomic updater
+(`INAP00019`), payload module, and `*main` watchdog module are closed-source
+and intentionally omitted from this repository.
