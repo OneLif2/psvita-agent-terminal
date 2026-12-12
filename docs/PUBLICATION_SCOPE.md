@@ -1,6 +1,6 @@
-# Publication Scope (`02.39`)
+# Publication Scope (`02.40`)
 
-This repository is the **closed-core** public distribution for **PS Vita Agent Terminal (`02.39`)** (`OneLif2/psvita-agent-terminal`).
+This repository is the **closed-core** public distribution for **PS Vita Agent Terminal (`02.40`)** (`OneLif2/psvita-agent-terminal`).
 
 ## Included
 - PC-side CLI & transport client (`tools/wb2.py`, `tools/wbterm.py`, `tools/pinned_check.py`, `tools/stage_review.py`, `tools/wb_tree.py`, `tools/check_in_place.py`, `tools/space_budget.py`)

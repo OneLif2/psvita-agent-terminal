@@ -34,8 +34,8 @@ HOST, PORT, USER = W.HOST, W.PORT, W.USER
 WAKE_PORT = 2224
 WAKE_KEY_PATH = Path.home() / ".ssh" / "wb_wake.key"
 PIN = "HOST_SHA256"
-DEFAULT_VPK = ROOT / "build/workbench_0239.vpk"
-DEFAULT_BUILD_TAG = "02.39-auto-test"
+DEFAULT_VPK = ROOT / "build/workbench_0240.vpk"
+DEFAULT_BUILD_TAG = "02.40-auto-test"
 VITA_NET_LOSS_REMOTE = "/inbox/wb-net-loss.log"
 VITA_NET_LOSS_LEAF = "wb-net-loss.log"
 VITA_ERR_LOG_REMOTE = "/inbox/wb-err.log"
@@ -564,20 +564,161 @@ def parse_test_status_lines(lines: list[str]) -> dict:
     return parsed
 
 
-def cmd_status(_args):
+def parse_wb_status_fields(lines: list[str]) -> dict[str, str]:
+    """Parse key=value fields from `wb status` output lines."""
+    fields: dict[str, str] = {}
+    for ln in lines or []:
+        s = ln.strip()
+        if not s or s.startswith("END "):
+            continue
+        for tok in s.split():
+            if "=" in tok:
+                k, v = tok.split("=", 1)
+                fields[k] = v
+    return fields
+
+
+def parse_screen_on_line(lines: list[str]) -> dict[str, str]:
+    """Parse key=value fields from `screen-on` / `wake screen` output."""
+    fields: dict[str, str] = {}
+    for ln in lines or []:
+        s = ln.strip()
+        if s.startswith("OK screen-on "):
+            fields["ok"] = "1"
+            for tok in s.split()[2:]:
+                if "=" in tok:
+                    k, v = tok.split("=", 1)
+                    fields[k] = v
+            return fields
+        if s.startswith("ERR "):
+            fields["ok"] = "0"
+            fields["error"] = s
+    return fields
+
+
+def cmd_status(args):
     verify_and_print_pin()
+    auto_woke = False
+    screen_on_out = None
     with W.paired_terminal() as t:
         ident = t.check()
         need(ident["host_sha256"] == PIN, "Terminal host pin mismatch")
+        wbs = pty_cmd(t, "wb status")
+        if getattr(args, "wake", False):
+            wf = parse_wb_status_fields(wbs)
+            if wf.get("overlay") != "no" or wf.get("foreground") != "ready":
+                screen_on_out = pty_cmd(t, "screen-on", timeout=15)
+                auto_woke = True
+                wbs = pty_cmd(t, "wb status")
         out = {
             "identity": ident,
-            "wb_status": pty_cmd(t, "wb status"),
+            "wb_status": wbs,
             "df_h": pty_cmd(t, "df -h"),
             "uptime": pty_cmd(t, "uptime"),
             "free_h": pty_cmd(t, "free -h"),
             "system_notices": _fetch_vita_sys_notices(t, tail_n=5),
         }
+        if auto_woke:
+            out["auto_woke"] = True
+            out["screen_on"] = screen_on_out
     print(json.dumps(out, indent=2))
+
+
+def cmd_wake(args):
+    """Wake Vita OLED display & bring Workbench foreground-ready over SSH (with optional :2224 fallback)."""
+    t0 = time.monotonic()
+    timeout_s = float(getattr(args, "timeout", 25.0))
+    no_wd = bool(getattr(args, "no_wd_fallback", False))
+    force_open = bool(getattr(args, "force", False))
+    require_ready = bool(getattr(args, "require_ready", False))
+
+    ident = None
+    screen_on_lines = None
+    screen_on_fields: dict[str, str] = {}
+    wbs = None
+    wb_fields: dict[str, str] = {}
+    ssh_err = None
+    wd_screen_on = None
+    wd_open = None
+    wd_err = None
+    method = "ssh_screen_on"
+
+    # Tier 1: Direct paired-SSH `screen-on` (zero disconnect, zero app restart).
+    try:
+        verify_and_print_pin()
+        with W.paired_terminal() as t:
+            t.ch.settimeout(min(12.0, timeout_s))
+            ident = t.check()
+            need(ident["host_sha256"] == PIN, "Terminal host pin mismatch")
+            screen_on_lines = pty_cmd(t, "screen-on", timeout=15)
+            screen_on_fields = parse_screen_on_line(screen_on_lines)
+            wbs = pty_cmd(t, "wb status", timeout=15)
+            wb_fields = parse_wb_status_fields(wbs)
+    except Exception as exc:
+        ssh_err = f"{type(exc).__name__}: {exc}"
+
+    ready = (wb_fields.get("overlay") == "no" and wb_fields.get("foreground") == "ready")
+
+    # Tier 2: If SSH was unreachable OR overlay=yes persisted (e.g. LiveArea covering WB),
+    # wake OLED via :2224 SCREEN_ON + bring INAP00018 to foreground via OPEN / OPEN_FORCE,
+    # then confirm over SSH `screen-on` + `wb status`.
+    if not ready and not no_wd:
+        try:
+            wd_screen_on = wd_rpc("SCREEN_ON", timeout=6.0)
+            wd_info = wd_rpc("INFO", timeout=6.0)
+            wb_running = (wd_info.get("fields") or {}).get("wb_running", "0") == "1"
+            if ssh_err is not None or not wb_running or wb_fields.get("overlay") == "yes":
+                verb = "OPEN_FORCE" if force_open else "OPEN"
+                wd_open = wd_rpc(verb, timeout=12.0)
+                method = f"wd_{verb.lower()}+ssh_screen_on"
+            else:
+                method = "wd_screen_on+ssh_screen_on"
+            ident, wbs = _wait_for_ssh_ready(timeout_s=timeout_s)
+            with W.paired_terminal() as t:
+                t.ch.settimeout(min(12.0, timeout_s))
+                ident = t.check()
+                need(ident["host_sha256"] == PIN, "Terminal host pin mismatch")
+                screen_on_lines = pty_cmd(t, "screen-on", timeout=15)
+                screen_on_fields = parse_screen_on_line(screen_on_lines)
+                wbs = pty_cmd(t, "wb status", timeout=15)
+                wb_fields = parse_wb_status_fields(wbs)
+            ready = (wb_fields.get("overlay") == "no" and wb_fields.get("foreground") == "ready")
+        except Exception as exc:
+            wd_err = f"{type(exc).__name__}: {exc}"
+
+    out = {
+        "utc": F.utc(),
+        "mode": "SSH_WAKE",
+        "method": method,
+        "ready": ready,
+        "overlay": wb_fields.get("overlay", screen_on_fields.get("overlay", "unknown")),
+        "foreground": wb_fields.get("foreground", screen_on_fields.get("foreground", "unknown")),
+        "focus_reason": wb_fields.get("focus_reason", screen_on_fields.get("focus_reason", "unknown")),
+        "was_idle_off": screen_on_fields.get("was_idle_off", "unknown"),
+        "display_rc": screen_on_fields.get("rc", "unknown"),
+        "identity": ident,
+        "screen_on": screen_on_lines,
+        "wb_status": wbs,
+        "elapsed_s": round(time.monotonic() - t0, 2),
+    }
+    if wd_screen_on is not None:
+        out["wd_screen_on"] = wd_screen_on
+    if wd_open is not None:
+        out["wd_open"] = wd_open
+    if ssh_err is not None:
+        out["initial_ssh_error"] = ssh_err
+    if wd_err is not None:
+        out["wd_fallback_error"] = wd_err
+    if not ready:
+        out["note"] = (
+            "Display wake was issued, but Vita still reports overlay!=no or foreground!=ready "
+            "(for example, Sony's hardware Lock Screen peel after sleep/reboot may still be up)."
+        )
+    print(json.dumps(out, indent=2))
+    if require_ready and not ready:
+        raise SystemExit(1)
+    if screen_on_lines is None and wd_screen_on is None:
+        raise RuntimeError(f"Unable to wake Vita over SSH ({ssh_err}) or :2224 ({wd_err})")
 
 
 def cmd_apps(_args):
@@ -1530,7 +1671,22 @@ def main():
                     help="If INAP00018 :2222 is closed, wake it via authenticated *main watchdog :2224 first")
     sub = ap.add_subparsers(dest="sub", required=True)
 
-    sub.add_parser("status", help="Show PC-verified host key + Vita status, storage, RAM & clocks")
+    p_st = sub.add_parser("status", help="Show PC-verified host key + Vita status, storage, RAM & clocks")
+    p_st.add_argument("--wake", action="store_true",
+                      help="If overlay=yes or foreground=blocked, run SSH `screen-on` and refresh `wb status`")
+
+    for _wake_name in ("wake", "screen-on"):
+        p_wk = sub.add_parser(_wake_name,
+                              help="Wake PS Vita OLED display over SSH (`screen-on`, with optional :2224 fallback) and verify foreground=ready")
+        p_wk.add_argument("--no-wd-fallback", action="store_true",
+                          help="Use SSH `screen-on` only; do not fall back to :2224 watchdog")
+        p_wk.add_argument("--force", action="store_true",
+                          help="If :2224 fallback is needed, use OPEN_FORCE to close any other foreground app")
+        p_wk.add_argument("--require-ready", action="store_true",
+                          help="Exit non-zero if overlay=no foreground=ready is not achieved")
+        p_wk.add_argument("--timeout", type=float, default=25.0,
+                          help="Max wait seconds for SSH readiness during :2224 fallback (default 25)")
+
     sub.add_parser("apps", help="List all installed user applications on ux0:/app")
 
     p_ex = sub.add_parser("exec", help="Execute a shell command/pipeline over paired PTY")
@@ -1646,6 +1802,8 @@ def main():
     args = ap.parse_args()
     handlers = {
         "status": cmd_status,
+        "wake": cmd_wake,
+        "screen-on": cmd_wake,
         "apps": cmd_apps,
         "exec": cmd_exec,
         "update": cmd_update,
@@ -1666,7 +1824,7 @@ def main():
         "recover": cmd_recover,
     }
     try:
-        if getattr(args, "auto_wake", False) and args.sub not in ("wd", "net-log", "err-log"):
+        if getattr(args, "auto_wake", False) and args.sub not in ("wd", "wake", "screen-on", "net-log", "err-log"):
             ensure_ssh_awake()
         handlers[args.sub](args)
     except Exception as exc:

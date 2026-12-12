@@ -2,9 +2,10 @@
 name: psvita-agent-terminal
 description: >-
   Operate a PlayStation Vita running PS Vita Agent Terminal (Workbench 2.0 /
-  INAP00018, 02.39+) from a PC terminal over paired, host-pinned SSH, Turbo
+  INAP00018, 02.40+) from a PC terminal over paired, host-pinned SSH, Turbo
   SFTP, and the authenticated *main SceShell watchdog control plane (:2224) via
-  tools/wb2.py. Use when waking/opening, switching, or closing apps with zero
+  tools/wb2.py. Use when waking the OLED display over SSH (screen-on / wake
+  screen / wb2.py wake), waking/opening, switching, or closing apps with zero
   popups even while Agent Terminal is closed, inspecting running
   apps/battery/clocks/crashes/error logs, extending keepalive, recovering from
   C2-12828-1 or ux0: I/O faults with zero buttons, browsing or pulling Vita
@@ -16,7 +17,7 @@ description: >-
 
 # PS Vita Agent Terminal (`psvita-agent-terminal`)
 
-Operate a PlayStation Vita running **PS Vita Agent Terminal (`INAP00018`, `02.39+`)** through the PC-side CLI `tools/wb2.py` over the owner's paired, host-pinned interactive SSH PTY (`:2222`), Turbo SFTP data plane, and the authenticated `*main` (`SceShell`) watchdog control plane (`:2224`, works even when `INAP00018` is closed). `02.39+` provides zero-popup app switching (`shell_launch=1`), live `C2-12828-1` coredump detection & zero-button crash-dialog auto-recovery (`wd reboot --open`), dual-terminal (OLED + PC CLI) system notices (`wb2.py sys-notice`), RAM-cached `wake.key` surviving `ux0:` I/O faults (`ux0_rc` + `wb2.py recover`), always-awake keepalive on USB/AC power (`pwr_online=1` → `ka_rem_s=inf`, `wb2.py wd keepalive`), monotonic-aware sleep-gap filtering (zero false `sleep-unlock` disconnects during long transfers/hashes), multi-file `head`/`tail`, smart inbox path normalization on `pull`, and persistent dual-sided error & connection-loss logging (`wb2.py err-log`, `wb2.py net-log`).
+Operate a PlayStation Vita running **PS Vita Agent Terminal (`INAP00018`, `02.40+`)** through the PC-side CLI `tools/wb2.py` over the owner's paired, host-pinned interactive SSH PTY (`:2222`), Turbo SFTP data plane, and the authenticated `*main` (`SceShell`) watchdog control plane (`:2224`, works even when `INAP00018` is closed). `02.40+` adds direct SSH paired-PTY display wake (`screen-on` / `wake screen` and PC CLI `wb2.py wake` / `wb2.py status --wake`) on top of `02.39`'s zero-popup app switching (`shell_launch=1`), live `C2-12828-1` coredump detection & zero-button crash-dialog auto-recovery (`wd reboot --open`), dual-terminal (OLED + PC CLI) system notices (`wb2.py sys-notice`), RAM-cached `wake.key` surviving `ux0:` I/O faults (`ux0_rc` + `wb2.py recover`), always-awake keepalive on USB/AC power (`pwr_online=1` → `ka_rem_s=inf`, `wb2.py wd keepalive`), monotonic-aware sleep-gap filtering (zero false `sleep-unlock` disconnects during long transfers/hashes), multi-file `head`/`tail`, smart inbox path normalization on `pull`, and persistent dual-sided error & connection-loss logging (`wb2.py err-log`, `wb2.py net-log`).
 
 ## Standing operational rules
 
@@ -51,6 +52,11 @@ python -B tools/wb2.py wd keepalive --hold --interval 300
 # Zero-button cold reboot + auto-open INAP00018 (clears C2-12828-1, stuck modals, or ux0: I/O faults)
 python -B tools/wb2.py wd reboot --open
 python -B tools/wb2.py recover
+
+# Wake Vita OLED display over SSH without dropping SSH (resets 15m idle_screen timer; optional :2224 fallback)
+python -B tools/wb2.py wake
+python -B tools/wb2.py status --wake
+python -B tools/wb2.py exec "screen-on"   # alias: "wake screen"
 
 # Transparently auto-wake INAP00018 before any SSH command if :2222 is closed
 python -B tools/wb2.py --auto-wake status
