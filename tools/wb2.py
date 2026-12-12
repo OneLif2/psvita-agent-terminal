@@ -41,6 +41,7 @@ VITA_NET_LOSS_LEAF = "wb-net-loss.log"
 VITA_ERR_LOG_REMOTE = "/inbox/wb-err.log"
 VITA_ERR_LOG_LEAF = "wb-err.log"
 VITA_SYS_NOTICE_REMOTE = "/inbox/wb-system-notice.log"
+VITA_SYS_NOTICE_LEAF = "wb-system-notice.log"
 
 
 def parse_sys_notice_line(line: str) -> dict | None:
@@ -101,7 +102,18 @@ def emit_wd_info_modal_warning(info: dict, *, stream=None) -> None:
         )
 
 
+def _inbox_file_exists(t, leaf: str) -> bool:
+    """Quietly check ux0:/VITA-POC/<leaf> via tree-stat (TTY1 OK FILE vs TTY1 OK ABSENT)
+    so probing optional files never prints red ERR messages on the Vita OLED or wb-err.log."""
+    clean = leaf.lstrip("/")
+    q = W.quoted_path(f"ux0:/VITA-POC/{clean}")
+    st = pty_cmd(t, f"tree-stat {q}", timeout=15)
+    return any(ln.strip() == "TTY1 OK FILE" for ln in st)
+
+
 def _fetch_vita_sys_notices(t, tail_n: int = 5) -> list[dict]:
+    if not _inbox_file_exists(t, VITA_SYS_NOTICE_LEAF):
+        return []
     lines = pty_cmd(t, f"tail -{tail_n} {VITA_SYS_NOTICE_REMOTE}", timeout=15)
     if not lines or any(ln.startswith("ERR ") for ln in lines):
         return []
@@ -1272,7 +1284,10 @@ def cmd_run_test(args):
         for cpath in dict.fromkeys(clean_targets):
             in_inb, leaf = _is_inbox_path(cpath)
             if in_inb and leaf:
-                r = pty_cmd(t, f'rm "ux0:/VITA-POC/{leaf}"', timeout=20)
+                if _inbox_file_exists(t, leaf):
+                    r = pty_cmd(t, f'rm "ux0:/VITA-POC/{leaf}"', timeout=20)
+                else:
+                    r = ["already-absent"]
                 cleaned.append({"path": f"ux0:/VITA-POC/{leaf}", "reply": r})
 
         cmd_parts = ["app", "test-run", title, "--duration", str(args.duration)]
@@ -1422,16 +1437,21 @@ def cmd_net_log(args):
         with W.paired_terminal() as t:
             ident = t.check()
             need(ident["host_sha256"] == PIN, "Terminal host pin mismatch")
-            vita_lines = pty_cmd(t, f"tail -{tail_n} {VITA_NET_LOSS_REMOTE}", timeout=20)
             result["vita_identity"] = ident
             result["vita_log_path"] = VITA_NET_LOSS_REMOTE
-            if any(ln.startswith("ERR ") for ln in vita_lines):
+            exists = _inbox_file_exists(t, VITA_NET_LOSS_LEAF)
+            if not exists:
                 result["vita_entries"] = []
-                result["vita_note"] = vita_lines[0]
+                result["vita_note"] = "absent"
             else:
-                result["vita_entries"] = vita_lines
-            if args.clear_vita:
-                result["vita_cleared"] = pty_cmd(t, f"rm {VITA_NET_LOSS_REMOTE}", timeout=15)
+                vita_lines = pty_cmd(t, f"tail -{tail_n} {VITA_NET_LOSS_REMOTE}", timeout=20)
+                if any(ln.startswith("ERR ") for ln in vita_lines):
+                    result["vita_entries"] = []
+                    result["vita_note"] = vita_lines[0]
+                else:
+                    result["vita_entries"] = vita_lines
+                if args.clear_vita:
+                    result["vita_cleared"] = pty_cmd(t, f"rm {VITA_NET_LOSS_REMOTE}", timeout=15)
         if args.pull:
             dst = Path(args.pull).resolve()
             result["pulled"] = sftp_pull(VITA_NET_LOSS_LEAF, dst)
@@ -1460,16 +1480,21 @@ def cmd_err_log(args):
         with W.paired_terminal() as t:
             ident = t.check()
             need(ident["host_sha256"] == PIN, "Terminal host pin mismatch")
-            vita_lines = pty_cmd(t, f"tail -{tail_n} {VITA_ERR_LOG_REMOTE}", timeout=20)
             result["vita_identity"] = ident
             result["vita_err_log_path"] = VITA_ERR_LOG_REMOTE
-            if any(ln.startswith("ERR ") for ln in vita_lines):
+            exists = _inbox_file_exists(t, VITA_ERR_LOG_LEAF)
+            if not exists:
                 result["vita_entries"] = []
-                result["vita_note"] = vita_lines[0]
+                result["vita_note"] = "absent"
             else:
-                result["vita_entries"] = vita_lines
-            if args.clear_vita:
-                result["vita_cleared"] = pty_cmd(t, f"rm {VITA_ERR_LOG_REMOTE}", timeout=15)
+                vita_lines = pty_cmd(t, f"tail -{tail_n} {VITA_ERR_LOG_REMOTE}", timeout=20)
+                if any(ln.startswith("ERR ") for ln in vita_lines):
+                    result["vita_entries"] = []
+                    result["vita_note"] = vita_lines[0]
+                else:
+                    result["vita_entries"] = vita_lines
+                if args.clear_vita:
+                    result["vita_cleared"] = pty_cmd(t, f"rm {VITA_ERR_LOG_REMOTE}", timeout=15)
         if args.pull:
             dst = Path(args.pull).resolve()
             result["pulled"] = sftp_pull(VITA_ERR_LOG_LEAF, dst)
@@ -1482,10 +1507,11 @@ def cmd_sys_notice(args):
     with W.paired_terminal() as t:
         ident = t.check()
         need(ident["host_sha256"] == PIN, "Terminal host pin mismatch")
-        lines = pty_cmd(t, f"tail -{tail_n} {VITA_SYS_NOTICE_REMOTE}", timeout=20)
+        exists = _inbox_file_exists(t, VITA_SYS_NOTICE_LEAF)
+        lines = pty_cmd(t, f"tail -{tail_n} {VITA_SYS_NOTICE_REMOTE}", timeout=20) if exists else []
         notices = [] if (not lines or any(ln.startswith("ERR ") for ln in lines)) else emit_pc_system_notices(lines)
         cleared = None
-        if args.clear:
+        if args.clear and exists:
             cleared = pty_cmd(t, f"rm {VITA_SYS_NOTICE_REMOTE}", timeout=15)
     out = {
         "identity": ident,
