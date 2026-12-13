@@ -34,8 +34,8 @@ HOST, PORT, USER = W.HOST, W.PORT, W.USER
 WAKE_PORT = 2224
 WAKE_KEY_PATH = Path.home() / ".ssh" / "wb_wake.key"
 PIN = "HOST_SHA256"
-DEFAULT_VPK = ROOT / "build/workbench_0240.vpk"
-DEFAULT_BUILD_TAG = "02.40-auto-test"
+DEFAULT_VPK = ROOT / "build/workbench_0241.vpk"
+DEFAULT_BUILD_TAG = "02.41-auto-test"
 VITA_NET_LOSS_REMOTE = "/inbox/wb-net-loss.log"
 VITA_NET_LOSS_LEAF = "wb-net-loss.log"
 VITA_ERR_LOG_REMOTE = "/inbox/wb-err.log"
@@ -137,7 +137,8 @@ def pc_err_log_path() -> Path:
 
 
 def record_pc_error(cmd_argv: list[str], phase: str, kind: str, message: str,
-                    *, port: int | None = None, probe_2224: bool = False) -> Path:
+                    *, port: int | None = None, probe_2224: bool = False,
+                    wd_2224_ok: bool | None = None) -> Path:
     now_utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     now_local = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime())
     entry = {
@@ -151,7 +152,9 @@ def record_pc_error(cmd_argv: list[str], phase: str, kind: str, message: str,
     }
     if port is not None:
         entry["port"] = port
-    if probe_2224 and port == PORT:
+    if wd_2224_ok is not None:
+        entry["wd_2224_reachable"] = bool(wd_2224_ok)
+    elif probe_2224 and port == PORT:
         entry["wd_2224_reachable"] = _probe_tcp(WAKE_PORT, timeout=1.5)
     p = pc_err_log_path()
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -169,7 +172,7 @@ def _probe_tcp(port: int, timeout: float = 1.5) -> bool:
 
 
 def record_pc_connection_loss(cmd_argv: list[str], phase: str, port: int, exc: BaseException,
-                              *, probe_2224: bool = True) -> Path:
+                              *, probe_2224: bool = True, wd_2224_ok: bool | None = None) -> Path:
     now_utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     now_local = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime())
     entry = {
@@ -182,7 +185,9 @@ def record_pc_connection_loss(cmd_argv: list[str], phase: str, port: int, exc: B
         "error_type": type(exc).__name__,
         "error": str(exc),
     }
-    if probe_2224 and port == PORT:
+    if wd_2224_ok is not None:
+        entry["wd_2224_reachable"] = bool(wd_2224_ok)
+    elif probe_2224 and port == PORT:
         entry["wd_2224_reachable"] = _probe_tcp(WAKE_PORT, timeout=1.5)
     p = pc_net_loss_log_path()
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -600,7 +605,7 @@ def cmd_status(args):
     verify_and_print_pin()
     auto_woke = False
     screen_on_out = None
-    with W.paired_terminal() as t:
+    with open_paired_terminal() as t:
         ident = t.check()
         need(ident["host_sha256"] == PIN, "Terminal host pin mismatch")
         wbs = pty_cmd(t, "wb status")
@@ -646,7 +651,7 @@ def cmd_wake(args):
     # Tier 1: Direct paired-SSH `screen-on` (zero disconnect, zero app restart).
     try:
         verify_and_print_pin()
-        with W.paired_terminal() as t:
+        with open_paired_terminal() as t:
             t.ch.settimeout(min(12.0, timeout_s))
             ident = t.check()
             need(ident["host_sha256"] == PIN, "Terminal host pin mismatch")
@@ -723,7 +728,7 @@ def cmd_wake(args):
 
 def cmd_apps(_args):
     verify_and_print_pin()
-    with W.paired_terminal() as t:
+    with open_paired_terminal() as t:
         ident = t.check()
         need(ident["host_sha256"] == PIN, "Terminal host pin mismatch")
         lines = pty_cmd(t, "app ls", timeout=60)
@@ -732,7 +737,7 @@ def cmd_apps(_args):
 
 def cmd_exec(args):
     verify_and_print_pin()
-    with W.paired_terminal() as t:
+    with open_paired_terminal() as t:
         ident = t.check()
         need(ident["host_sha256"] == PIN, "Terminal host pin mismatch")
         lines = pty_cmd(t, args.command, timeout=args.timeout)
@@ -1016,6 +1021,60 @@ def wd_rpc(verb: str, timeout: float = 15.0) -> dict:
         return out
 
 
+def _is_transient_preauth_ssh_err(exc: BaseException) -> bool:
+    """True for transient single-slot close/banner race errors; NEVER for TrustRefused."""
+    if isinstance(exc, getattr(W, "TrustRefused", ())):
+        return False
+    if isinstance(exc, (paramiko.SSHException, ConnectionResetError, EOFError)):
+        return True
+    return False
+
+
+import contextlib
+
+
+@contextlib.contextmanager
+def open_paired_terminal(retries: int = 1, backoff_s: float = 1.5):
+    """Open W.paired_terminal() with bounded pre-auth retry for single-slot close races.
+
+    Never retries TrustRefused (host-key mismatch) or post-connect command errors.
+    """
+    attempt = 0
+    while True:
+        cm = W.paired_terminal()
+        try:
+            term = cm.__enter__()
+        except BaseException as exc:
+            if attempt < retries and _is_transient_preauth_ssh_err(exc):
+                attempt += 1
+                time.sleep(backoff_s)
+                continue
+            raise
+        try:
+            yield term
+        except BaseException:
+            if not cm.__exit__(*sys.exc_info()):
+                raise
+        else:
+            cm.__exit__(None, None, None)
+        return
+
+
+def _try_ssh_status_once(timeout_s: float = 8.0) -> tuple[dict, list[str]] | None:
+    """Single real paired-SSH status check (never opens a raw probe socket to :2222)."""
+    try:
+        with open_paired_terminal(retries=1, backoff_s=1.2) as t:
+            t.ch.settimeout(timeout_s)
+            ident = t.check()
+            need(ident["host_sha256"] == PIN, f"Unexpected host key: {ident}")
+            wbs = pty_cmd(t, "wb status", timeout=timeout_s)
+            return ident, wbs
+    except W.TrustRefused:
+        raise
+    except Exception:
+        return None
+
+
 def _wait_for_ssh_ready(timeout_s: float = 25.0) -> tuple[dict, list[str]]:
     deadline = time.monotonic() + timeout_s
     last_err = None
@@ -1027,6 +1086,8 @@ def _wait_for_ssh_ready(timeout_s: float = 25.0) -> tuple[dict, list[str]]:
                 need(ident["host_sha256"] == PIN, f"Unexpected host key after wake: {ident}")
                 wbs = pty_cmd(t, "wb status", timeout=15)
                 return ident, wbs
+        except W.TrustRefused:
+            raise
         except Exception as exc:
             last_err = repr(exc)
             time.sleep(1.5)
@@ -1034,14 +1095,20 @@ def _wait_for_ssh_ready(timeout_s: float = 25.0) -> tuple[dict, list[str]]:
 
 
 def ensure_ssh_awake(force: bool = False, timeout_s: float = 25.0) -> dict | None:
-    """If SSH :2222 is closed, wake INAP00018 via authenticated WBWAKE1 :2224."""
-    try:
-        with socket.create_connection((HOST, PORT), timeout=2.0):
+    """If SSH :2222 is unreachable or wedged, wake/relaunch INAP00018 via authenticated :2224."""
+    if not force:
+        live = _try_ssh_status_once(timeout_s=6.0)
+        if live is not None:
             return None
-    except OSError:
-        pass
     verb = "OPEN_FORCE" if force else "OPEN"
     wd = wd_rpc(verb)
+    if not force and wd.get("status") == "ALREADY_RUNNING":
+        live = _try_ssh_status_once(timeout_s=5.0)
+        if live is not None:
+            return {"wake": wd, "identity": live[0]}
+        wd_force = wd_rpc("OPEN_FORCE")
+        ident, _ = _wait_for_ssh_ready(timeout_s=timeout_s)
+        return {"wake": wd, "escalated_open_force": wd_force, "identity": ident}
     ident, _ = _wait_for_ssh_ready(timeout_s=timeout_s)
     return {"wake": wd, "identity": ident}
 
@@ -1070,16 +1137,11 @@ def cmd_wd(args):
     sub = args.wd_cmd
     if sub == "open":
         t0 = time.monotonic()
-        # Fast-path check if SSH is already listening
-        already = False
-        try:
-            with socket.create_connection((HOST, PORT), timeout=2.0):
-                already = True
-        except OSError:
-            already = False
-        if already and not args.force:
-            verify_and_print_pin()
-            ident, wbs = _wait_for_ssh_ready(timeout_s=10.0)
+        verify_and_print_pin()
+        # Real paired-SSH check first (never open a raw probe socket to single-slot :2222).
+        live = None if args.force else _try_ssh_status_once(timeout_s=8.0)
+        if live is not None:
+            ident, wbs = live
             receipt = {
                 "utc": F.utc(),
                 "mode": "AUTHENTICATED_WATCHDOG_OPEN",
@@ -1093,7 +1155,26 @@ def cmd_wd(args):
         else:
             verb = "OPEN_FORCE" if args.force else "OPEN"
             wd = wd_rpc(verb)
-            verify_and_print_pin()
+            if not args.force and wd.get("status") == "ALREADY_RUNNING":
+                recheck = _try_ssh_status_once(timeout_s=5.0)
+                if recheck is not None:
+                    ident, wbs = recheck
+                    receipt = {
+                        "utc": F.utc(),
+                        "mode": "AUTHENTICATED_WATCHDOG_OPEN",
+                        "physical_buttons_pressed": 0,
+                        "already_listening": True,
+                        "wake_rpc": wd,
+                        "identity": ident,
+                        "wb_status": wbs,
+                        "elapsed_s": round(time.monotonic() - t0, 2),
+                    }
+                    if args.receipt:
+                        safe_write_json(Path(args.receipt).resolve(), receipt)
+                    print(json.dumps(receipt, indent=2))
+                    return
+                wd_force = wd_rpc("OPEN_FORCE")
+                wd = {"initial_open": wd, "escalated_open_force": wd_force}
             try:
                 ident, wbs = _wait_for_ssh_ready(timeout_s=args.timeout)
             except Exception as open_exc:
@@ -1308,13 +1389,15 @@ def cmd_recover(args):
 
     if (not force and wd_info is not None and ssh_status is None
             and all(r.startswith("ssh_2222_unreachable") for r in reasons)):
-        open_res = wd_rpc("OPEN", timeout=8.0)
+        wb_up = wf.get("wb_running", "0") == "1"
+        open_verb = "OPEN_FORCE" if wb_up else "OPEN"
+        open_res = wd_rpc(open_verb, timeout=12.0)
         ident, wbs = _wait_for_ssh_ready(timeout_s=min(30.0, timeout_s))
         print(json.dumps({
             "utc": F.utc(),
             "mode": "ZERO_BUTTON_RECOVER",
             "recovered": True,
-            "method": "wd_open",
+            "method": f"wd_{open_verb.lower()}",
             "reasons": reasons,
             "wake_rpc": open_res,
             "identity": ident,
@@ -1830,10 +1913,12 @@ def main():
     except Exception as exc:
         port = WAKE_PORT if args.sub == "wd" else PORT
         is_net = _is_connection_loss_exc(exc)
+        wd_ok = _probe_tcp(WAKE_PORT, timeout=1.5) if (is_net and port == PORT) else None
         record_pc_error(sys.argv[1:], f"cmd:{args.sub}", type(exc).__name__, str(exc),
-                        port=port, probe_2224=is_net)
+                        port=port, probe_2224=False, wd_2224_ok=wd_ok)
         if is_net:
-            record_pc_connection_loss(sys.argv[1:], f"cmd:{args.sub}", port, exc)
+            record_pc_connection_loss(sys.argv[1:], f"cmd:{args.sub}", port, exc,
+                                      probe_2224=False, wd_2224_ok=wd_ok)
         raise
 
 
