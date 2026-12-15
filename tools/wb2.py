@@ -34,8 +34,8 @@ HOST, PORT, USER = W.HOST, W.PORT, W.USER
 WAKE_PORT = 2224
 WAKE_KEY_PATH = Path.home() / ".ssh" / "wb_wake.key"
 PIN = "HOST_SHA256"
-DEFAULT_VPK = ROOT / "build/workbench_0242.vpk"
-DEFAULT_BUILD_TAG = "02.42-auto-test"
+DEFAULT_VPK = ROOT / "build/workbench_0243.vpk"
+DEFAULT_BUILD_TAG = "02.43-auto-test"
 VITA_NET_LOSS_REMOTE = "/inbox/wb-net-loss.log"
 VITA_NET_LOSS_LEAF = "wb-net-loss.log"
 VITA_ERR_LOG_REMOTE = "/inbox/wb-err.log"
@@ -98,6 +98,14 @@ def emit_wd_info_modal_warning(info: dict, *, stream=None) -> None:
             f"[WB2 VITA SYSTEM NOTICE] [C2-12828-1] An error has occurred in the following application. "
             f"(C2-12828-1) Saved Core File Succeeded. ux0:data/{crash} "
             f"(cd_done={cd_done} cd_prog={cd_prog}% — run `wb2.py wd reboot --open` to clear modal)",
+            file=out_stream,
+        )
+    elif modal == "SHELL_MODAL_BLOCKED":
+        print(
+            "[WB2 VITA SYSTEM NOTICE] [SHELL_MODAL_BLOCKED] SceShell accepted a launch (urc=0) "
+            "but the app never started — likely blocked by Sony's 'The following application will close.' "
+            "dialog, an SD2Vita popup, or Lock Screen. Tap OK/No on Vita or run `wb2.py recover` / "
+            "`wb2.py wd reboot --open` for zero-button recovery.",
             file=out_stream,
         )
 
@@ -1133,6 +1141,23 @@ def cmd_watchdog(args):
     print(json.dumps(out, indent=2))
 
 
+def _wait_wb_process_started(wait_s: float = 6.0) -> tuple[bool, dict | None]:
+    """Poll :2224 INFO for up to wait_s seconds to confirm INAP00018 actually spawned.
+    Detects SceShell modal blocks (e.g. 'The following application will close.') in ~6s
+    instead of waiting 25-32s for SSH ConnectionRefusedError."""
+    deadline = time.monotonic() + max(1.0, wait_s)
+    last_info = None
+    while time.monotonic() < deadline:
+        try:
+            last_info = wd_rpc("INFO", timeout=4.0)
+            if (last_info.get("fields") or {}).get("wb_running") == "1":
+                return True, last_info
+        except Exception:
+            pass
+        time.sleep(1.0)
+    return False, last_info
+
+
 def cmd_wd(args):
     sub = args.wd_cmd
     if sub == "open":
@@ -1175,32 +1200,56 @@ def cmd_wd(args):
                     return
                 wd_force = wd_rpc("OPEN_FORCE")
                 wd = {"initial_open": wd, "escalated_open_force": wd_force}
-            try:
-                ident, wbs = _wait_for_ssh_ready(timeout_s=args.timeout)
-            except Exception as open_exc:
-                info_after = None
-                try:
-                    info_after = wd_rpc("INFO", timeout=4.0)
-                    emit_wd_info_modal_warning(info_after)
-                except Exception:
-                    pass
-                f_after = (info_after or {}).get("fields") or {}
-                if f_after.get("wb_running") == "0":
-                    print(
-                        "[WB2 VITA MODAL BLOCKED] INAP00018 did not launch (wb_running=0): "
-                        "SceShell may be blocked by a C2-12828-1 or 'The following application will close' modal. "
-                        "Use `wb2.py wd reboot --open` (or pass --reboot-on-modal) to recover automatically.",
-                        file=sys.stderr,
+            started, info_chk = _wait_wb_process_started(wait_s=min(6.0, float(args.timeout)))
+            if not started:
+                if info_chk is not None:
+                    emit_wd_info_modal_warning(info_chk)
+                modal_val = ((info_chk or {}).get("fields") or {}).get("modal", "none")
+                print(
+                    f"[WB2 VITA MODAL BLOCKED] INAP00018 never started (wb_running=0, modal={modal_val}) "
+                    "within 6s after SceShell OPEN (urc=0x00000000). SceShell is blocked by a LiveArea dialog "
+                    "(e.g. 'The following application will close.' or SD2Vita prompt) or Lock Screen. "
+                    "Tap OK/No on Vita OR run `wb2.py recover` / `wb2.py wd reboot --open` (or pass --reboot-on-modal).",
+                    file=sys.stderr,
+                )
+                if getattr(args, "reboot_on_modal", False):
+                    wd_rb = wd_rpc("REBOOT_OPEN", timeout=6.0)
+                    time.sleep(14.0)
+                    ident, wbs = _wait_for_ssh_ready(timeout_s=max(45.0, float(args.timeout)))
+                    wd = {"initial_open": wd, "modal_recovery_reboot": wd_rb}
+                else:
+                    raise RuntimeError(
+                        f"SHELL_MODAL_BLOCKED: INAP00018 did not start (wb_running=0, modal={modal_val}) "
+                        "after SceShell OPEN; likely blocked by 'The following application will close.' or LiveArea dialog. "
+                        "Tap OK/No on Vita or run `wb2.py recover` / `wb2.py wd reboot --open`."
                     )
-                    if getattr(args, "reboot_on_modal", False):
-                        wd_rb = wd_rpc("REBOOT_OPEN", timeout=6.0)
-                        time.sleep(14.0)
-                        ident, wbs = _wait_for_ssh_ready(timeout_s=max(45.0, float(args.timeout)))
-                        wd = {"initial_open": wd, "modal_recovery_reboot": wd_rb}
+            else:
+                try:
+                    ident, wbs = _wait_for_ssh_ready(timeout_s=args.timeout)
+                except Exception as open_exc:
+                    info_after = None
+                    try:
+                        info_after = wd_rpc("INFO", timeout=4.0)
+                        emit_wd_info_modal_warning(info_after)
+                    except Exception:
+                        pass
+                    f_after = (info_after or {}).get("fields") or {}
+                    if f_after.get("wb_running") == "0":
+                        print(
+                            "[WB2 VITA MODAL BLOCKED] INAP00018 exited or did not stay running (wb_running=0): "
+                            "SceShell may be blocked by a C2-12828-1 or 'The following application will close' modal. "
+                            "Use `wb2.py wd reboot --open` (or pass --reboot-on-modal) to recover automatically.",
+                            file=sys.stderr,
+                        )
+                        if getattr(args, "reboot_on_modal", False):
+                            wd_rb = wd_rpc("REBOOT_OPEN", timeout=6.0)
+                            time.sleep(14.0)
+                            ident, wbs = _wait_for_ssh_ready(timeout_s=max(45.0, float(args.timeout)))
+                            wd = {"initial_open": wd, "modal_recovery_reboot": wd_rb}
+                        else:
+                            raise open_exc
                     else:
                         raise open_exc
-                else:
-                    raise open_exc
             receipt = {
                 "utc": F.utc(),
                 "mode": "AUTHENTICATED_WATCHDOG_OPEN",
@@ -1577,19 +1626,24 @@ def cmd_recover(args):
         wb_up = wf.get("wb_running", "0") == "1"
         open_verb = "OPEN_FORCE" if wb_up else "OPEN"
         open_res = wd_rpc(open_verb, timeout=12.0)
-        ident, wbs = _wait_for_ssh_ready(timeout_s=min(30.0, timeout_s))
-        print(json.dumps({
-            "utc": F.utc(),
-            "mode": "ZERO_BUTTON_RECOVER",
-            "recovered": True,
-            "method": f"wd_{open_verb.lower()}",
-            "reasons": reasons,
-            "wake_rpc": open_res,
-            "identity": ident,
-            "wb_status": wbs,
-            "elapsed_s": round(time.monotonic() - t0, 2),
-        }, indent=2))
-        return
+        started, _ = _wait_wb_process_started(wait_s=6.0)
+        if started:
+            ident, wbs = _wait_for_ssh_ready(timeout_s=min(30.0, timeout_s))
+            print(json.dumps({
+                "utc": F.utc(),
+                "mode": "ZERO_BUTTON_RECOVER",
+                "recovered": True,
+                "method": f"wd_{open_verb.lower()}",
+                "reasons": reasons,
+                "wake_rpc": open_res,
+                "identity": ident,
+                "wb_status": wbs,
+                "elapsed_s": round(time.monotonic() - t0, 2),
+            }, indent=2))
+            return
+        # INAP00018 did not spawn within 6s -> SceShell is blocked by a LiveArea modal
+        # (e.g. 'The following application will close.'); escalate to REBOOT_OPEN below.
+        reasons.append("shell_modal_blocked_after_open")
 
     need(wd_info is not None or ssh_status is not None,
          f"Both :2224 ({wd_err}) and :2222 ({ssh_err}) are unreachable; cannot trigger remote reboot")
