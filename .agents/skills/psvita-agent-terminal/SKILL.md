@@ -2,22 +2,24 @@
 name: psvita-agent-terminal
 description: >-
   Operate a PlayStation Vita running PS Vita Agent Terminal (Workbench 2.0 /
-  INAP00018, 02.41+) from a PC terminal over paired, host-pinned SSH, Turbo
+  INAP00018, 02.42+) from a PC terminal over paired, host-pinned SSH, Turbo
   SFTP, and the authenticated *main SceShell watchdog control plane (:2224) via
-  tools/wb2.py. Use when waking the OLED display over SSH (screen-on / wake
-  screen / wb2.py wake), waking/opening, switching, or closing apps with zero
-  popups even while Agent Terminal is closed, inspecting running
-  apps/battery/clocks/crashes/error logs, extending keepalive, recovering from
-  C2-12828-1 or ux0: I/O faults with zero buttons, browsing or pulling Vita
-  files, placing large app data/media into ux0:/data/<USER_TITLE>/ (put-data /
-  app data-put), installing or hot-patching VPKs/eboots, running zero-popup
-  closed-loop tests on cooperative or unmodified apps, or performing
-  zero-button Workbench core updates.
+  tools/wb2.py. Use when downloading screenshots, frame-layer dumps, or logs in
+  the background WITHOUT closing the running game (wb2.py wd ls / wd pull /
+  wd pull-dir), waking the OLED display over SSH (screen-on / wake screen /
+  wb2.py wake), waking/opening, switching, or closing apps with zero popups even
+  while Agent Terminal is closed, inspecting running apps/battery/clocks/crashes/
+  error logs, extending keepalive, recovering from C2-12828-1 or ux0: I/O faults
+  with zero buttons, browsing or pulling Vita files, placing large app
+  data/media into ux0:/data/<USER_TITLE>/ (put-data / app data-put), installing
+  or hot-patching VPKs/eboots, running zero-popup closed-loop tests on
+  cooperative or unmodified apps, or performing zero-button Workbench core
+  updates.
 ---
 
 # PS Vita Agent Terminal (`psvita-agent-terminal`)
 
-Operate a PlayStation Vita running **PS Vita Agent Terminal (`INAP00018`, `02.41+`)** through the PC-side CLI `tools/wb2.py` over the owner's paired, host-pinned interactive SSH PTY (`:2222`), Turbo SFTP data plane, and the authenticated `*main` (`SceShell`) watchdog control plane (`:2224`, works even when `INAP00018` is closed). `02.41+` hardens single-slot SSH liveness (`SO_KEEPALIVE` + RFC 4253 `SSH_MSG_IGNORE` zombie-session reclamation, `WB_KA_SLEEP_IDLE` instant wake on AC/USB power return, zero false `0x80` `sleep-unlock` teardowns, zero raw `:2222` probe sockets, bounded pre-auth retry, and automatic `ALREADY_RUNNING` → `OPEN_FORCE` recovery in `wd open` / `--auto-wake` / `recover`) on top of `02.40`'s direct SSH display wake (`screen-on` / `wake screen` / `wb2.py wake` / `wb2.py status --wake`) and `02.39`'s zero-popup app switching (`shell_launch=1`), live `C2-12828-1` coredump auto-recovery, dual-terminal system notices, RAM-cached `wake.key`, always-awake AC keepalive, multi-file `head`/`tail`, and persistent dual-sided error & connection-loss logging.
+Operate a PlayStation Vita running **PS Vita Agent Terminal (`INAP00018`, `02.42+`)** through the PC-side CLI `tools/wb2.py` over the owner's paired, host-pinned interactive SSH PTY (`:2222`), Turbo SFTP data plane, and the authenticated `*main` (`SceShell`) watchdog control plane (`:2224`, works even when `INAP00018` is closed). `02.42+` adds **background read-only file listing & download while a game keeps running in foreground** (`wb2.py wd ls`, `wb2.py wd pull`, `wb2.py wd pull-dir --glob` over `:2224`, SHA-256 verified, ~1.6 MB/s, zero game interruption) on top of `02.41`'s hardened single-slot SSH liveness (`SO_KEEPALIVE` + `SSH_MSG_IGNORE` zombie-session reclamation, `WB_KA_SLEEP_IDLE` instant wake on AC power, automatic `ALREADY_RUNNING` → `OPEN_FORCE` recovery), `02.40`'s direct SSH display wake (`screen-on` / `wake screen` / `wb2.py wake`), and `02.39`'s zero-popup app switching (`shell_launch=1`), live `C2-12828-1` coredump auto-recovery, dual-terminal system notices, RAM-cached `wake.key`, always-awake AC keepalive, multi-file `head`/`tail`, and persistent dual-sided error & connection-loss logging.
 
 ## Standing operational rules
 
@@ -44,6 +46,13 @@ python -B tools/wb2.py wd launch <TITLE_ID>
 python -B tools/wb2.py wd close <TITLE_ID>
 python -B tools/wb2.py wd close-all
 python -B tools/wb2.py wd screen-on
+
+# Download screenshots, frame-layer dumps, or logs in the BACKGROUND WITHOUT CLOSING THE RUNNING GAME (02.42+)
+# Read-only allowlist: ux0:/VITA-POC (alias /inbox), ux0:/picture, ux0:/data/<USER_TITLE> (blocks INAP00018/19/NPXS*/ur0:/vs0:)
+python -B tools/wb2.py wd ls ux0:/picture/SCREENSHOT
+python -B tools/wb2.py wd ls ux0:/data/<USER_TITLE>
+python -B tools/wb2.py wd pull ux0:/VITA-POC/shot1.png out/shot1.png
+python -B tools/wb2.py wd pull-dir ux0:/VITA-POC out/shots --glob "shot*"
 
 # Keep Vita awake during multi-hour PC builds/asset generation (always-on while USB/AC powered; 0..12h on battery)
 python -B tools/wb2.py wd keepalive --hours 6

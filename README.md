@@ -1,16 +1,15 @@
-# PS Vita Agent Terminal (`02.41`)
+# PS Vita Agent Terminal (`02.42`)
 
-Operate a PlayStation Vita running **PS Vita Agent Terminal (Workbench 2.0 / `INAP00018`, `02.41`)** from a PC terminal or AI coding agent over paired, host-pinned SSH (`:2222`), Turbo SFTP, and the authenticated `*main` (`SceShell`) watchdog control plane (`:2224`).
+Operate a PlayStation Vita running **PS Vita Agent Terminal (Workbench 2.0 / `INAP00018`, `02.42`)** from a PC terminal or AI coding agent over paired, host-pinned SSH (`:2222`), Turbo SFTP, and the authenticated `*main` (`SceShell`) watchdog control plane (`:2224`).
 
 > **Repository scope:** This repository publishes the **PC client CLI (`tools/wb2.py`)**, optional **app test SDK header (`tools/wb_agent_sdk.h`)**, **AI Agent Skill (`.agents/skills/psvita-agent-terminal/`)**, and documentation. The PS Vita on-device core application and `*main` watchdog sources are closed-source and not published here.
 
-## Highlights (`02.41`)
-- **Hardened single-slot SSH liveness & automatic recovery (`02.41`):** `SO_KEEPALIVE` + RFC 4253 `SSH_MSG_IGNORE` zombie-session reclamation (every `30 s` idle or `3 s` when a new peer is pending on `:2222`), instant wake from 2-hour battery `WB_KA_SLEEP_IDLE` when AC/USB power returns, zero false `0x80` OLED/battery `sleep-unlock` teardowns, removal of raw `:2222` probe sockets in `wb2.py`, bounded pre-auth retry (never retrying host-key mismatch), and automatic `ALREADY_RUNNING` → `OPEN_FORCE` recovery in `wb2.py wd open` / `--auto-wake` / `recover`.
-- **Direct SSH remote display wake (`screen-on` / `wake screen` / `wb2.py wake` / `wb2.py status --wake`):** Wakes the PS Vita OLED display directly from paired SSH PTY via `ScePower`, resets Workbench's 15-minute `idle_screen` timer without dropping SSH, redraws the terminal, and reports live `overlay` / `foreground` status.
-- **Zero-popup app switching & closed-loop testing (`wb2.py wd`, `wb2.py run-test`):** Wake, open, switch, or close non-system user apps (including `+29 MiB` extended-memory titles) with `0` physical buttons and `0` Sony *"The following application will close"* popups via `shell_launch=1` handoff.
-- **Persistent dual-sided Workbench Error Log (`wb2.py err-log`):** Records every Vita-side command error (`ux0:/VITA-POC/wb-err.log`, 64 KiB rotating), `*main` watchdog error (`WD_ERR`), and PC CLI error (`logs/wb-errors.jsonl`) across restarts and reboots.
-- **Always-awake on USB/AC power + `wd keepalive`:** `scePowerIsPowerOnline()` keeps both `SceShell` (`:2224`) and `INAP00018` (`:2222`) awake indefinitely while plugged in (`pwr_online=1`, `ka_rem_s=inf`), with a battery-safe 2-hour default (extendable up to 12 hours via `wb2.py wd keepalive`) and automatic `<=15%` low-battery cutoff when unplugged.
-- **`ux0:` I/O fault resilience & `C2-12828-1` auto-recovery (`wb2.py recover`, `wb2.py sys-notice`, `wb2.py wd reboot --open`):** RAM-cached `wake.key`, live coredump detection, automatic crash-dialog recovery, and dual-terminal (OLED + PC CLI) alerts.
+## Highlights (`02.42`)
+- **Background mid-game screenshot & file download (`wb2.py wd ls` / `wb2.py wd pull` / `wb2.py wd pull-dir --glob`):** List and download screenshots, frame-layer dumps, and logs directly from `*main` (`SceShell`) over mutually HMAC-SHA256 authenticated `:2224` **without pausing or closing the running foreground game** (~1.6 MB/s, 0 bytes of game RAM, end-to-end SHA-256 verified, strict read-only allowlist for `ux0:/VITA-POC`, `ux0:/picture`, and `ux0:/data/<USER_TITLE>`).
+- **Hardened single-slot SSH liveness & automatic recovery (`02.41`):** `SO_KEEPALIVE` + RFC 4253 `SSH_MSG_IGNORE` zombie-session reclamation, instant wake from 2-hour battery `WB_KA_SLEEP_IDLE` on AC/USB power, zero false `0x80` `sleep-unlock` teardowns, bounded pre-auth retry, and automatic `ALREADY_RUNNING` → `OPEN_FORCE` recovery in `wd open` / `--auto-wake` / `recover`.
+- **Direct SSH remote display wake (`screen-on` / `wake screen` / `wb2.py wake` / `wb2.py status --wake`):** Wakes the PS Vita OLED display directly from paired SSH PTY via `ScePower` and resets Workbench's 15-minute `idle_screen` timer without dropping SSH.
+- **Zero-popup app switching & closed-loop testing (`wb2.py wd`, `wb2.py run-test`):** Wake, open, switch, or close non-system user apps (including `+29 MiB` extended-memory titles) with `0` physical buttons and `0` Sony *"The following application will close"* popups.
+- **Persistent dual-sided Error & Net-Loss Logs (`wb2.py err-log`, `wb2.py net-log`), always-awake AC keepalive (`wb2.py wd keepalive`), `ux0:` I/O fault resilience (`wb2.py recover`), and `C2-12828-1` auto-recovery (`wb2.py sys-notice`, `wb2.py wd reboot --open`).**
 
 ## Quick Start (PC Client)
 
@@ -21,18 +20,22 @@ Operate a PlayStation Vita running **PS Vita Agent Terminal (Workbench 2.0 / `IN
    ```
 3. Run commands sequentially (single-slot Vita SSH server):
    ```sh
+   # Download screenshots/logs in background WITHOUT closing the running game!
+   python -B tools/wb2.py wd ls ux0:/picture/SCREENSHOT
+   python -B tools/wb2.py wd pull ux0:/VITA-POC/shot1.png out/shot1.png
+   python -B tools/wb2.py wd pull-dir ux0:/VITA-POC out/shots --glob "shot*"
+
+   # Standard Workbench control & diagnostics
    python -B tools/wb2.py wd info
    python -B tools/wb2.py wd open
    python -B tools/wb2.py wake
    python -B tools/wb2.py status --wake
-   python -B tools/wb2.py err-log --tail 30
-   python -B tools/wb2.py net-log --tail 30
    python -B tools/wb2.py recover
    ```
 
 ## AI Agent Skill
 
-Install or reference [.agents/skills/psvita-agent-terminal/SKILL.md](.agents/skills/psvita-agent-terminal/SKILL.md) (with [safety-and-recovery.md](.agents/skills/psvita-agent-terminal/references/safety-and-recovery.md)) so your coding agent knows all `wb2.py` workflows, single-slot SSH sequencing, and anti-brick guardrails.
+Install or reference [.agents/skills/psvita-agent-terminal/SKILL.md](.agents/skills/psvita-agent-terminal/SKILL.md) (with [safety-and-recovery.md](.agents/skills/psvita-agent-terminal/references/safety-and-recovery.md)) so your coding agent knows all `wb2.py` workflows, background mid-game download commands, single-slot SSH sequencing, and anti-brick guardrails.
 
 ## License
 

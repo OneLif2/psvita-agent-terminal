@@ -1,10 +1,8 @@
-# Release `02.41` Summary (`02.41-auto-test`)
+# Release `02.42` Summary (`02.42-auto-test`)
 
-- **Release:** PS Vita Agent Terminal `02.41` (live hardware verified with `0` physical buttons, `109/109` internal host/pin tests passing, `6/6` live SSH stress & liveness checks passing).
-- **Key fixes in `02.41`:**
-  1. **Half-open / zombie single-slot SSH session reclamation:** Enabled `SO_KEEPALIVE` + RFC 4253 `SSH_MSG_IGNORE` liveness probing every `30 s` idle (or `3 s` when a new peer is pending on `:2222`), freeing dead sessions cleanly instead of causing SSH handshake timeouts while `wb_running=1`.
-  2. **Instant `WB_KA_SLEEP_IDLE` wake on AC/USB power & zero false `0x80` teardowns:** Plugging in power (`pwr_online=1`) immediately re-opens `:2222` from battery sleep-idle, and Sony's `0x00800080` / `0x80400080` OLED/battery callbacks (`rtc_jump_ms=0`) no longer trigger false `sleep-unlock` teardowns.
-  3. **Zero raw `:2222` probe sockets & automatic `OPEN_FORCE` escalation (`tools/wb2.py`):** Removed raw TCP probes that raced single-slot KEX, added bounded pre-auth retry (never retrying `TrustRefused`), and auto-escalated `ALREADY_RUNNING` → `OPEN_FORCE` in `wd open` / `--auto-wake` / `recover` (~9 s zero-button recovery without cold reboot).
-  4. **Cleaner error logs:** Suppressed empty-close `:2224` probe `ERR DENIED` noise in `wb-err.log` and de-duplicated `:2224` reachability probes in `wb2.py`.
-- **Previous releases (`02.36–02.40`):**
-  - Direct SSH display wake (`screen-on` / `wake screen` / `wb2.py wake` / `wb2.py status --wake`), dual-sided error log (`wb2.py err-log`), always-awake AC keepalive (`wb2.py wd keepalive`), RAM-cached `wake.key` + `wb2.py recover`, and `C2-12828-1` auto-recovery + dual-terminal notices.
+- **Release:** PS Vita Agent Terminal `02.42` (live hardware verified with `0` physical buttons, `109/109` internal host/pin tests passing, live mid-game background download verified while `SOTNSAT01` ran continuously with unchanged PID, `2.35 MB` image pulled @ `1.596 MB/s` SHA-256 verified, `5/5` security denials blocked).
+- **Key additions in `02.42`:**
+  1. **Background mid-game read-only `LS:<PATH>` & `GET:<PATH>` on `:2224` (`WBWAKE1`):** Streams allowlisted files (`ux0:/VITA-POC`, `ux0:/picture`, `ux0:/data/<USER_TITLE>`, max `64 MiB`) in `8 KiB` BSS chunks with `1 ms` yield every `64 KiB`, mutual HMAC-SHA256 authentication, and end-to-end SHA-256 verification without touching game RAM or closing the foreground game. Strictly denies `INAP00018/19/21/22`, `NPXS*`, `ux0:/data` root, `ur0:`, `vs0:`, `..` traversal, and credential filenames.
+  2. **PC CLI (`tools/wb2.py`):** Added `wb2.py wd ls [DIR]`, `wb2.py wd pull <REMOTE> [LOCAL]`, and `wb2.py wd pull-dir <REMOTE_DIR> <LOCAL_DIR> [--glob PATTERN]`.
+- **Previous releases (`02.36–02.41`):**
+  - Single-slot SSH liveness (`SO_KEEPALIVE` + `SSH_MSG_IGNORE`), instant `WB_KA_SLEEP_IDLE` AC wake, automatic `ALREADY_RUNNING` → `OPEN_FORCE` recovery, direct SSH display wake (`screen-on` / `wb2.py wake`), dual-sided error log, always-awake AC keepalive, RAM-cached `wake.key` + `wb2.py recover`, and `C2-12828-1` auto-recovery.

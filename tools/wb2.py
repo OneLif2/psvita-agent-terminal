@@ -34,8 +34,8 @@ HOST, PORT, USER = W.HOST, W.PORT, W.USER
 WAKE_PORT = 2224
 WAKE_KEY_PATH = Path.home() / ".ssh" / "wb_wake.key"
 PIN = "HOST_SHA256"
-DEFAULT_VPK = ROOT / "build/workbench_0241.vpk"
-DEFAULT_BUILD_TAG = "02.41-auto-test"
+DEFAULT_VPK = ROOT / "build/workbench_0242.vpk"
+DEFAULT_BUILD_TAG = "02.42-auto-test"
 VITA_NET_LOSS_REMOTE = "/inbox/wb-net-loss.log"
 VITA_NET_LOSS_LEAF = "wb-net-loss.log"
 VITA_ERR_LOG_REMOTE = "/inbox/wb-err.log"
@@ -1314,7 +1314,192 @@ def cmd_wd(args):
         print(json.dumps(wd_rpc(verb), indent=2))
         return
 
+    if sub == "ls":
+        rdir = getattr(args, "remote_dir", None) or "ux0:/VITA-POC"
+        print(json.dumps(wd_ls(rdir, timeout=float(getattr(args, "timeout", 15.0))), indent=2))
+        return
+
+    if sub == "pull":
+        rpath = args.remote_path
+        norm = _normalize_wd_ro_path(rpath)
+        lpath = Path(args.local) if args.local else Path(norm.rsplit("/", 1)[-1])
+        print(json.dumps(wd_pull(rpath, lpath, timeout=float(getattr(args, "timeout", 45.0))), indent=2))
+        return
+
+    if sub == "pull-dir":
+        import fnmatch
+        rdir = args.remote_dir
+        ldir = Path(args.local_dir).resolve()
+        ldir.mkdir(parents=True, exist_ok=True)
+        pat = getattr(args, "glob", None) or "*"
+        timeout_s = float(getattr(args, "timeout", 45.0))
+        listing = wd_ls(rdir, timeout=min(20.0, timeout_s))
+        pulled = []
+        for ent in listing["entries"]:
+            if ent["type"] != "file":
+                continue
+            if not fnmatch.fnmatch(ent["name"], pat):
+                continue
+            pulled.append(wd_pull(ent["path"], ldir / ent["name"], timeout=timeout_s))
+        print(json.dumps({
+            "mode": "WATCHDOG_BACKGROUND_PULL_DIR",
+            "remote_dir": listing["path"],
+            "local_dir": str(ldir),
+            "glob": pat,
+            "pulled_count": len(pulled),
+            "files": pulled,
+        }, indent=2))
+        return
+
     raise RuntimeError(f"Unknown wd subcommand: {sub}")
+
+
+def _normalize_wd_ro_path(path: str) -> str:
+    """Normalize inbox/ux0 aliases to canonical ux0:/... for :2224 read-only LS/GET."""
+    s = (path or "").strip()
+    if s == "/inbox" or s == "/inbox/":
+        return "ux0:/VITA-POC"
+    if s.startswith("/inbox/"):
+        return "ux0:/VITA-POC/" + s[7:].lstrip("/")
+    if s.startswith("/ux0/"):
+        return "ux0:/" + s[5:].lstrip("/")
+    if s.lower().startswith("ux0:") and not s.lower().startswith("ux0:/"):
+        return "ux0:/" + s[4:].lstrip("/")
+    return s.rstrip("/") if len(s) > 5 else s
+
+
+def _sock_read_line(sock: socket.socket, buf: bytearray, max_len: int = 1024) -> str:
+    while b"\n" not in buf:
+        need(len(buf) < max_len, f"WBWAKE1 line exceeded {max_len} bytes")
+        chunk = sock.recv(4096)
+        if not chunk:
+            break
+        buf.extend(chunk)
+    nl = buf.find(b"\n")
+    if nl < 0:
+        line = bytes(buf)
+        buf.clear()
+    else:
+        line = bytes(buf[:nl])
+        del buf[: nl + 1]
+    return line.decode("ascii", "replace").rstrip("\r\n")
+
+
+def _wd_open_authed(verb: str, timeout: float = 15.0) -> tuple[socket.socket, bytearray, str, str]:
+    key_bytes, _ = _load_or_create_wake_key(create=False)
+    sock = socket.create_connection((HOST, WAKE_PORT), timeout=timeout)
+    try:
+        sock.settimeout(timeout)
+        buf = bytearray()
+        greet = _sock_read_line(sock, buf, max_len=256)
+        m = re.fullmatch(r"WBWAKE1 CHALLENGE ([0-9a-f]{32})", greet)
+        need(m is not None, f"Unexpected WBWAKE1 challenge from {HOST}:{WAKE_PORT}: {greet!r}")
+        nonce = m.group(1)
+        mac = hmac.new(key_bytes, f"WBWAKE1|REQ|{nonce}|{verb}".encode("ascii"), hashlib.sha256).hexdigest()
+        sock.sendall(f"AUTH {verb} {mac}\n".encode("ascii"))
+        expected_proof = hmac.new(
+            key_bytes, f"WBWAKE1|ACK|{nonce}|{verb}".encode("ascii"), hashlib.sha256
+        ).hexdigest()[:32]
+        return sock, buf, nonce, expected_proof
+    except BaseException:
+        sock.close()
+        raise
+
+
+def wd_ls(remote_dir: str, timeout: float = 15.0) -> dict:
+    """List an allowlisted read-only Vita directory via :2224 without stopping the running game."""
+    rpath = _normalize_wd_ro_path(remote_dir)
+    verb = f"LS:{rpath}"
+    sock, buf, _, expected_proof = _wd_open_authed(verb, timeout=timeout)
+    with sock:
+        hdr = _sock_read_line(sock, buf, max_len=512)
+        need(hdr.startswith("OK LS "), f"WBWAKE1 LS rejected for {rpath}: {hdr!r}")
+        pm = re.search(r"\bproof=([0-9a-f]{32})\b", hdr)
+        need(pm is not None and hmac.compare_digest(pm.group(1), expected_proof),
+             f"WBWAKE1 LS server proof mismatch: {hdr!r}")
+        entries = []
+        truncated = False
+        while True:
+            ln = _sock_read_line(sock, buf, max_len=512)
+            need(bool(ln), "Unexpected EOF during WBWAKE1 LS listing")
+            if ln.startswith("END LS "):
+                truncated = "truncated=1" in ln
+                break
+            parts = ln.split(" ", 2)
+            need(len(parts) == 3 and parts[0] in ("F", "D"), f"Malformed WBWAKE1 LS entry: {ln!r}")
+            entries.append({
+                "type": "dir" if parts[0] == "D" else "file",
+                "bytes": int(parts[1]),
+                "name": parts[2],
+                "path": f"{rpath}/{parts[2]}",
+            })
+        return {
+            "host": HOST,
+            "wake_port": WAKE_PORT,
+            "mode": "WATCHDOG_BACKGROUND_LS",
+            "mutual_auth_verified": True,
+            "path": rpath,
+            "count": len(entries),
+            "truncated": truncated,
+            "entries": entries,
+        }
+
+
+def wd_pull(remote_path: str, local_path: Path, timeout: float = 45.0) -> dict:
+    """Download an allowlisted read-only Vita file via :2224 without stopping the running game."""
+    t0 = time.monotonic()
+    rpath = _normalize_wd_ro_path(remote_path)
+    verb = f"GET:{rpath}"
+    sock, buf, _, expected_proof = _wd_open_authed(verb, timeout=timeout)
+    with sock:
+        hdr = _sock_read_line(sock, buf, max_len=512)
+        need(hdr.startswith("OK GET "), f"WBWAKE1 GET rejected for {rpath}: {hdr!r}")
+        pm = re.search(r"\bproof=([0-9a-f]{32})\b", hdr)
+        need(pm is not None and hmac.compare_digest(pm.group(1), expected_proof),
+             f"WBWAKE1 GET server proof mismatch: {hdr!r}")
+        bm = re.search(r"\bbytes=(\d+)\b", hdr)
+        need(bm is not None, f"WBWAKE1 GET missing bytes header: {hdr!r}")
+        expected_bytes = int(bm.group(1))
+
+        h = hashlib.sha256()
+        data = bytearray()
+        if buf:
+            take = min(len(buf), expected_bytes)
+            chunk = bytes(buf[:take])
+            del buf[:take]
+            data.extend(chunk)
+            h.update(chunk)
+        while len(data) < expected_bytes:
+            need_n = min(65536, expected_bytes - len(data))
+            chunk = sock.recv(need_n)
+            need(bool(chunk), f"Truncated WBWAKE1 GET stream ({len(data)}/{expected_bytes} bytes)")
+            data.extend(chunk)
+            h.update(chunk)
+
+        trailer = _sock_read_line(sock, buf, max_len=512)
+        need(trailer.startswith("END GET "), f"Missing WBWAKE1 GET trailer: {trailer!r}")
+        sm = re.search(r"\bsha256=([0-9a-f]{64})\b", trailer)
+        need(sm is not None, f"Malformed WBWAKE1 GET trailer: {trailer!r}")
+        local_sha = h.hexdigest()
+        remote_sha = sm.group(1)
+        need(hmac.compare_digest(local_sha, remote_sha),
+             f"WBWAKE1 GET SHA-256 mismatch: local={local_sha} remote={remote_sha}")
+
+    dst = Path(local_path).resolve()
+    safe_write_bytes(dst, bytes(data))
+    dt_s = max(0.001, time.monotonic() - t0)
+    return {
+        "host": HOST,
+        "wake_port": WAKE_PORT,
+        "mode": "WATCHDOG_BACKGROUND_PULL",
+        "mutual_auth_verified": True,
+        "remote": rpath,
+        "local": str(dst),
+        "bytes": expected_bytes,
+        "sha256": local_sha,
+        "elapsed_s": round(dt_s, 3),
+        "mb_s": round((expected_bytes / (1024 * 1024)) / dt_s, 3),
+    }
 
 
 def _wait_for_wd_online(timeout_s: float = 65.0) -> dict:
@@ -1842,6 +2027,18 @@ def main():
     p_wrb = wsub.add_parser("reboot", help="Cold-reboot Vita via *main SceShell watchdog (:2224) to clear C2-12828-1 or stuck modals")
     p_wrb.add_argument("--open", action="store_true", help="Auto-open INAP00018 after reboot and wait for verified SSH LISTENING")
     p_wrb.add_argument("--timeout", type=float, default=55.0)
+    p_wls = wsub.add_parser("ls", help="List allowlisted Vita directory in background while game keeps running (ux0:/VITA-POC, ux0:/picture, ux0:/data/<USER_TITLE>)")
+    p_wls.add_argument("remote_dir", nargs="?", default="ux0:/VITA-POC")
+    p_wls.add_argument("--timeout", type=float, default=15.0)
+    p_wpl = wsub.add_parser("pull", help="Download allowlisted Vita file (screenshot/layer dump/log) in background without stopping the running game")
+    p_wpl.add_argument("remote_path")
+    p_wpl.add_argument("local", nargs="?")
+    p_wpl.add_argument("--timeout", type=float, default=45.0)
+    p_wpd = wsub.add_parser("pull-dir", help="Download matching files from an allowlisted Vita directory in background without stopping the running game")
+    p_wpd.add_argument("remote_dir")
+    p_wpd.add_argument("local_dir")
+    p_wpd.add_argument("--glob", default="*", help="Filename glob filter (e.g. 'shot*.png' or '*.bmp')")
+    p_wpd.add_argument("--timeout", type=float, default=45.0)
 
     p_ts = sub.add_parser("test-status", help="Read latest autonomous test-runner result from Vita")
     p_ts.add_argument("--diag", action="store_true", help="Include INAP00021/INAP00022 runner diagnostic log")
