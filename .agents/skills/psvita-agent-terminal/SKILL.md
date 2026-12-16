@@ -2,7 +2,7 @@
 name: psvita-agent-terminal
 description: >-
   Operate a PlayStation Vita running PS Vita Agent Terminal (Workbench 2.0 /
-  INAP00018, 02.43+) from a PC terminal over paired, host-pinned SSH, Turbo
+  INAP00018, 02.44+) from a PC terminal over paired, host-pinned SSH, Turbo
   SFTP, and the authenticated *main SceShell watchdog control plane (:2224) via
   tools/wb2.py. Use when downloading screenshots, frame-layer dumps, or logs in
   the background WITHOUT closing the running game (wb2.py wd ls / wd pull /
@@ -19,7 +19,7 @@ description: >-
 
 # PS Vita Agent Terminal (`psvita-agent-terminal`)
 
-Operate a PlayStation Vita running **PS Vita Agent Terminal (`INAP00018`, `02.43+`)** through the PC-side CLI `tools/wb2.py` over the owner's paired, host-pinned interactive SSH PTY (`:2222`), Turbo SFTP data plane, and the authenticated `*main` (`SceShell`) watchdog control plane (`:2224`, works even when `INAP00018` is closed). `02.43+` adds **fast `SceShell` LiveArea modal blocking detection (`modal=SHELL_MODAL_BLOCKED` after `4.5 s` + dual-terminal `SYS_NOTICE`) and zero-button modal clearing** (`wb2.py wd open --reboot-on-modal` and automatic `REBOOT_OPEN` escalation in `wb2.py recover`, plus `1800 ms` LiveArea settle delay) on top of `02.42`'s **background read-only file listing & download while a game keeps running in foreground** (`wb2.py wd ls`, `wb2.py wd pull`, `wb2.py wd pull-dir --glob` over `:2224`, SHA-256 verified, ~1.6 MB/s, zero game interruption), `02.41`'s hardened single-slot SSH liveness (`SO_KEEPALIVE` + `SSH_MSG_IGNORE` zombie-session reclamation, `WB_KA_SLEEP_IDLE` instant wake on AC power, automatic `ALREADY_RUNNING` → `OPEN_FORCE` recovery), `02.40`'s direct SSH display wake (`screen-on` / `wake screen` / `wb2.py wake`), and `02.39`'s zero-popup app switching (`shell_launch=1`), live `C2-12828-1` coredump auto-recovery, dual-terminal system notices, RAM-cached `wake.key`, always-awake AC keepalive, multi-file `head`/`tail`, and persistent dual-sided error & connection-loss logging.
+Operate a PlayStation Vita running **PS Vita Agent Terminal (`INAP00018`, `02.44+`)** through the PC-side CLI `tools/wb2.py` over the owner's paired, host-pinned interactive SSH PTY (`:2222`), Turbo SFTP data plane, and the authenticated `*main` (`SceShell`) watchdog control plane (`:2224`, works even when `INAP00018` is closed). `02.44+` upgrades `SceShell` LiveArea modal recovery so **plain `wb2.py wd open` and `--auto-wake` automatically clear stuck LiveArea modals (`SHELL_MODAL_BLOCKED`, e.g. *"The following application will close."*) via zero-button `REBOOT_OPEN` whenever zero user apps are running (`apps=-`, zero risk to unsaved game progress; opt out with `--no-reboot-on-modal`)**, and adds on-device `*main` `SceShell` auto-recovery for legacy `OPEN` retries, building on `02.43`'s `4.5 s` `SHELL_MODAL_BLOCKED` detection + dual-terminal `SYS_NOTICE`, `02.42`'s **background read-only file listing & download while a game keeps running in foreground** (`wb2.py wd ls`, `wb2.py wd pull`, `wb2.py wd pull-dir --glob` over `:2224`, SHA-256 verified, ~1.6 MB/s, zero game interruption), `02.41`'s hardened single-slot SSH liveness (`SO_KEEPALIVE` + `SSH_MSG_IGNORE` zombie-session reclamation, `WB_KA_SLEEP_IDLE` instant wake on AC power, automatic `ALREADY_RUNNING` → `OPEN_FORCE` recovery), `02.40`'s direct SSH display wake (`screen-on` / `wake screen` / `wb2.py wake`), and `02.39`'s zero-popup app switching (`shell_launch=1`), live `C2-12828-1` coredump auto-recovery, dual-terminal system notices, RAM-cached `wake.key`, always-awake AC keepalive, multi-file `head`/`tail`, and persistent dual-sided error & connection-loss logging.
 
 ## Standing operational rules
 
@@ -38,10 +38,10 @@ python -B tools/wb2.py wd info
 python -B tools/wb2.py wd ps
 
 # Remotely open/switch to Vita Agent Workbench (INAP00018) and wait for verified SSH LISTENING (0 buttons, 0 popups)
-# Automatically closes any other running user app before switching; fails fast (~6s) with SHELL_MODAL_BLOCKED if a Sony LiveArea modal blocks launch
-# Add --force to restart INAP00018 if already open, or --reboot-on-modal to auto-clear a stuck LiveArea modal with REBOOT_OPEN
+# Automatically closes any other running user app before switching; in 02.44+, if a Sony LiveArea modal blocks launch while
+# no game is running (apps=-), automatically clears it via zero-button REBOOT_OPEN (pass --no-reboot-on-modal to fail fast instead)
 python -B tools/wb2.py wd open
-python -B tools/wb2.py wd open --reboot-on-modal
+python -B tools/wb2.py wd open --no-reboot-on-modal
 
 # Launch or switch directly to any non-system user app from SceShell (0 popups — auto-closes previous app)
 python -B tools/wb2.py wd launch <TITLE_ID>

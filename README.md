@@ -1,11 +1,11 @@
-# PS Vita Agent Terminal (`02.43`)
+# PS Vita Agent Terminal (`02.44`)
 
-Operate a PlayStation Vita running **PS Vita Agent Terminal (Workbench 2.0 / `INAP00018`, `02.43`)** from a PC terminal or AI coding agent over paired, host-pinned SSH (`:2222`), Turbo SFTP, and the authenticated `*main` (`SceShell`) watchdog control plane (`:2224`).
+Operate a PlayStation Vita running **PS Vita Agent Terminal (Workbench 2.0 / `INAP00018`, `02.44`)** from a PC terminal or AI coding agent over paired, host-pinned SSH (`:2222`), Turbo SFTP, and the authenticated `*main` (`SceShell`) watchdog control plane (`:2224`).
 
 > **Repository scope:** This repository publishes the **PC client CLI (`tools/wb2.py`)**, optional **app test SDK header (`tools/wb_agent_sdk.h`)**, **AI Agent Skill (`.agents/skills/psvita-agent-terminal/`)**, and documentation. The PS Vita on-device core application and `*main` watchdog sources are closed-source and not published here.
 
-## Highlights (`02.43`)
-- **Fast `SceShell` LiveArea modal blocking detection & zero-button clearing (`02.43`):** `*main` tracks every `OPEN`/`LAUNCH` (`urc == 0`) via `wb_wd_launch_watch` and immediately exposes `modal=SHELL_MODAL_BLOCKED` + dual-terminal `SYS_NOTICE` (`ux0:/VITA-POC/wb-system-notice.log`) + `wb-err.log` after `4.5 s` if a Sony LiveArea modal (e.g. *"The following application will close."*) stalls app launch; `wb2.py wd open` fails fast in `6 s` with an unambiguous `[WB2 VITA MODAL BLOCKED]` notice (or auto-clears via `--reboot-on-modal`), `wb2.py recover` auto-escalates stalled `OPEN` / `SHELL_MODAL_BLOCKED` to zero-button `REBOOT_OPEN` without ever injecting fake button presses, and post-close LiveArea settle delay is increased to `1800 ms`.
+## Highlights (`02.44`)
+- **Automatic zero-button clearing of stuck `SceShell` LiveArea modals on plain `wb2.py wd open` & `--auto-wake` (`02.44`):** Whenever Sony's *"The following application will close."* dialog or a LiveArea modal blocks `INAP00018` (`SHELL_MODAL_BLOCKED`) **and zero user apps are running (`apps=-` / `count=0`, guaranteeing zero unsaved game loss)**, plain `wb2.py wd open` and `--auto-wake` automatically clear it via zero-button `REBOOT_OPEN` (~35 s, `recovered_from_modal=true`, `0` buttons; opt out via `--no-reboot-on-modal`; fails closed if a foreground game is running unless `--reboot-on-modal` is explicit). On-device `*main` `SceShell` also self-heals legacy `OPEN` retries via one-shot `REBOOT_OPEN` (`auto_reboot=1`) under the same strict `running_count == 0 && !job_active && !cd_active` safety guard.
 - **Background mid-game screenshot & file download (`02.42`, `wb2.py wd ls` / `wb2.py wd pull` / `wb2.py wd pull-dir --glob`):** List and download screenshots, frame-layer dumps, and logs directly from `*main` (`SceShell`) over mutually HMAC-SHA256 authenticated `:2224` **without pausing or closing the running foreground game** (~1.6 MB/s, 0 bytes of game RAM, end-to-end SHA-256 verified, strict read-only allowlist for `ux0:/VITA-POC`, `ux0:/picture`, and `ux0:/data/<USER_TITLE>`).
 - **Hardened single-slot SSH liveness & automatic recovery (`02.41`):** `SO_KEEPALIVE` + RFC 4253 `SSH_MSG_IGNORE` zombie-session reclamation, instant wake from 2-hour battery `WB_KA_SLEEP_IDLE` on AC/USB power, zero false `0x80` `sleep-unlock` teardowns, bounded pre-auth retry, and automatic `ALREADY_RUNNING` → `OPEN_FORCE` recovery in `wd open` / `--auto-wake` / `recover`.
 - **Direct SSH remote display wake (`02.40`, `screen-on` / `wake screen` / `wb2.py wake` / `wb2.py status --wake`):** Wakes the PS Vita OLED display directly from paired SSH PTY via `ScePower` and resets Workbench's 15-minute `idle_screen` timer without dropping SSH.
@@ -25,9 +25,9 @@ Operate a PlayStation Vita running **PS Vita Agent Terminal (Workbench 2.0 / `IN
    python -B tools/wb2.py wd pull ux0:/VITA-POC/shot1.png out/shot1.png
    python -B tools/wb2.py wd pull-dir ux0:/VITA-POC out/shots --glob "shot*"
 
-   # Open Workbench (fail fast on LiveArea modal or auto-clear with --reboot-on-modal)
+   # Open Workbench (auto-clears stuck LiveArea modals when apps=-; pass --no-reboot-on-modal to opt out)
    python -B tools/wb2.py wd open
-   python -B tools/wb2.py wd open --reboot-on-modal
+   python -B tools/wb2.py --auto-wake status
 
    # Standard Workbench control & zero-button recovery
    python -B tools/wb2.py wd info
@@ -38,7 +38,7 @@ Operate a PlayStation Vita running **PS Vita Agent Terminal (Workbench 2.0 / `IN
 
 ## AI Agent Skill
 
-Install or reference [.agents/skills/psvita-agent-terminal/SKILL.md](.agents/skills/psvita-agent-terminal/SKILL.md) (with [safety-and-recovery.md](.agents/skills/psvita-agent-terminal/references/safety-and-recovery.md)) so your coding agent knows all `wb2.py` workflows, LiveArea modal recovery, background mid-game download commands, single-slot SSH sequencing, and anti-brick guardrails.
+Install or reference [.agents/skills/psvita-agent-terminal/SKILL.md](.agents/skills/psvita-agent-terminal/SKILL.md) (with [safety-and-recovery.md](.agents/skills/psvita-agent-terminal/references/safety-and-recovery.md)) so your coding agent knows all `wb2.py` workflows, automatic LiveArea modal recovery, background mid-game download commands, single-slot SSH sequencing, and anti-brick guardrails.
 
 ## License
 
